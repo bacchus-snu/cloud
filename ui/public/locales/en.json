@@ -3432,6 +3432,7 @@
 "message.change.service.offering.sharedfs.processing": "Changing service offering for the Shared FileSystem.",
 "message.cluster.dedicated": "Cluster Dedicated",
 "message.cluster.dedication.released": "Cluster dedication released.",
+"message.compute.offering.gpu.image": "Choose a base image tagged with the GPU to enable GPU access.",
 "message.config.health.monitor.failed": "Configure Health Monitor failed",
 "message.config.sticky.policy.failed": "Failed to configure sticky policy.",
 "message.config.sticky.policy.processing": "Updating sticky policy...",

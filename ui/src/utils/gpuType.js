@@ -30,6 +30,28 @@ const namesOf = (types) => {
   return new Set(Object.keys(types))
 }
 
+// the resource tag of a template made for GPUs: the GPU types (host tags) it is made for, comma separated
+export const IMAGE_GPU_TAG = 'gpu'
+
+/** The GPU types a template is made for, from its tag; none for a template without GPU drivers. */
+export function imageGpuTypes (template) {
+  const tag = ((template && template.tags) || []).find(t => t.key === IMAGE_GPU_TAG)
+  return String((tag && tag.value) || '').split(',').map(type => type.trim()).filter(type => type)
+}
+
+/**
+ * Whether an offering runs a disk of the template, as the server's GpuImages decides: an offering with a GPU needs a
+ * template made for its GPU type, and a new disk from a template made for GPUs (a new instance, a reinstall) needs an
+ * offering with a GPU. A disk that already exists may always go to an offering without a GPU.
+ */
+export function imageFitsOffering (template, offering, newDisk) {
+  const types = imageGpuTypes(template)
+  if (offering && offering.vgpuprofileid) {
+    return hostTagsOf(offering).some(tag => types.includes(tag))
+  }
+  return !newDisk || types.length === 0
+}
+
 /**
  * The GPU type of an offering with GPUs: its host tag that has a GPU limit row; null for an offering without GPUs, with
  * no such tag, or when the tags that have a row (an array, a set or an object keyed by tag) are not given. The CPU-only

@@ -1887,6 +1887,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             validateOfferingMaxResource(newServiceOffering);
         }
         validatePoolVcpuStep(vmInstance.getType(), newServiceOffering, newServiceOffering.getCpu(), vmInstance.getDomainId());
+        if (vmInstance.getType() == VirtualMachine.Type.User) {
+            checkGpuImage(_templateDao.findByIdIncludingRemoved(vmInstance.getTemplateId()), newServiceOffering, false);
+        }
         ServiceOfferingVO currentServiceOffering = serviceOfferingDao.findByIdIncludingRemoved(vmInstance.getId(), vmInstance.getServiceOfferingId());
 
         DiskOfferingVO newDiskOffering = _diskOfferingDao.findById(newServiceOffering.getDiskOfferingId());
@@ -2658,6 +2661,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         if (State.Running.equals(vmInstance.getState())) {
             ServiceOfferingVO newServiceOfferingVO = serviceOfferingDao.findById(newServiceOfferingId);
             VMTemplateVO template = _templateDao.findByIdIncludingRemoved(vmInstance.getTemplateId());
+            if (vmInstance.getType() == VirtualMachine.Type.User) {
+                checkGpuImage(template, newServiceOfferingVO, false);
+            }
             HostVO instanceHost = _hostDao.findById(vmInstance.getHostId());
             _hostDao.loadHostTags(instanceHost);
 
@@ -7602,6 +7608,23 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
     }
 
+    /**
+     * Refuses an offering that cannot run a disk of the template ({@link GpuImages}); the root admin is never refused.
+     *
+     * @param newDisk whether the disk is new from the template, rather than one that exists
+     */
+    void checkGpuImage(VirtualMachineTemplate template, ServiceOffering offering, boolean newDisk) {
+        if (template == null || offering == null || _accountMgr.isRootAdmin(CallContext.current().getCallingAccountId())) {
+            return;
+        }
+        ResourceTag tag = resourceTagDao.findByKey(template.getId(), ResourceTag.ResourceObjectType.Template, GpuImages.TAG);
+        String name = StringUtils.isNotBlank(template.getDisplayText()) ? template.getDisplayText() : template.getName();
+        String refusal = GpuImages.refusal(GpuImages.typesOf(tag == null ? null : tag.getValue()), offering, newDisk, name);
+        if (refusal != null) {
+            throw new InvalidParameterValueException(refusal);
+        }
+    }
+
     private void verifyTemplate(BaseDeployVMCmd cmd, VirtualMachineTemplate template, Long serviceOfferingId) {
         if (TemplateType.VNF.equals(template.getTemplateType())) {
             if (!_itMgr.isBlankInstance(template)) {
@@ -7711,6 +7734,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             throw new InvalidParameterValueException("Unable to use template " + templateId);
         }
         verifyTemplate(cmd, template, serviceOfferingId);
+        checkGpuImage(template, serviceOffering, volume == null && snapshot == null);
         Long requestedPodId = cmd instanceof DeployVMCmdByAdmin ? ((DeployVMCmdByAdmin)cmd).getPodId() : null;
         Long requestedClusterId = cmd instanceof DeployVMCmdByAdmin ? ((DeployVMCmdByAdmin)cmd).getClusterId() : null;
         if (volume != null && startsFromVolumeByPlacement(volume.getId(), cmd.getStartVm() && !blankInstance, requestedPodId, requestedClusterId, cmd.getHostId())) {
@@ -10306,6 +10330,10 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
 
         VMTemplateVO template = getRestoreVirtualMachineTemplate(caller, newTemplateId, rootVols, vm);
+        if (newTemplateId != null && template.getId() != vm.getTemplateId()) {
+            // the new root is made from the new template: it must suit the offering as a new Instance's does
+            checkGpuImage(template, serviceOfferingDao.findByIdIncludingRemoved(vm.getId(), vm.getServiceOfferingId()), true);
+        }
         DiskOffering diskOffering = rootDiskOfferingId != null ? _diskOfferingDao.findById(rootDiskOfferingId) : null;
 
         List<Reserver> reservations = new ArrayList<>();

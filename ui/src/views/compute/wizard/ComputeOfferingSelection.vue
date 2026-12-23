@@ -173,6 +173,7 @@ export default {
 
       selectedRowKeys: [],
       oldZoneId: null,
+      reselectAfterLoad: false,
       options: {
         page: 1,
         pageSize: 10,
@@ -349,8 +350,26 @@ export default {
         this.selectedRowKeys = []
       }
     },
+    // another template lists other offerings (the server lists only those a disk of the template runs with)
+    'selectedTemplate.id' (newId, oldId) {
+      if (newId !== oldId) {
+        this.reselectAfterLoad = true
+      }
+    },
     loading () {
       if (!this.loading) {
+        if (this.reselectAfterLoad) {
+          this.reselectAfterLoad = false
+          this.oldZoneId = this.zoneId
+          // a choice the new list no longer has moves to the first offering that can be chosen
+          const chosen = this.tableSource.find(row => row.key === this.selectedRowKeys[0])
+          if (!chosen || chosen.disabled) {
+            const next = this.tableSource.find(row => !row.disabled)
+            this.selectedRowKeys = next ? [next.key] : []
+            this.$emit('select-compute-item', next ? next.key : undefined)
+          }
+          return
+        }
         if (!this.preFillContent) {
           return
         }

@@ -51,7 +51,7 @@ GPU 인스턴스는 GPU 종류에 맞는 GPU 이미지로만 만듭니다. GPU �
 
 | GPU | 템플릿 | 드라이버 |
 | --- | --- | --- |
-| NVIDIA A100 40GB·80GB, RTX A6000 | Ubuntu 26.04 LTS (A100) | 615 |
+| NVIDIA A100 40GB·80GB, RTX A6000 | Ubuntu 26.04 LTS (A100) | 620 |
 | NVIDIA GeForce GTX 1080 | Ubuntu 26.04 LTS (GTX1080) | 580 |
 | 없음(`cpu` 오퍼링) | GPU 이미지가 아닌 [템플릿](instance.md#템플릿) | 없음 |
 

@@ -58,7 +58,9 @@
       <div class="request-form-hint">{{ $t('message.resource.limit.request.expiry.help', { timezone: policy.timezone }) }}</div>
     </a-form-item>
     <a-form-item name="reason" :label="$t('label.reason')">
-      <a-textarea v-model:value="form.reason" :maxlength="1024" :autoSize="{ minRows: 2, maxRows: 6 }" />
+      <!-- not lazy: a lazy textarea leaves the model behind the screen while a syllable is composed, and the re-render
+           of its autoSize then writes the model back, which broke Korean syllables typed quickly on a phone -->
+      <a-textarea :lazy="false" v-model:value="form.reason" :maxlength="1024" :autoSize="{ minRows: 2, maxRows: 6 }" />
     </a-form-item>
     <a-space>
       <a-button type="primary" html-type="submit" :loading="loading">{{ $t('label.submit') }}</a-button>

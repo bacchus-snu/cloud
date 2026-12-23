@@ -18,7 +18,7 @@
 <template>
   <div class="user-menu">
     <span class="action" v-if="!$isHidden('header', 'create')">
-      <create-menu v-if="device === 'desktop'" />
+      <create-menu :compact="device === 'mobile'" />
     </span>
     <external-link class="action" v-if="!$isHidden('header', 'links')"/>
     <translation-menu class="action" v-if="!$isHidden('header', 'language')"/>
@@ -39,7 +39,8 @@
         <a-avatar v-else class="user-menu-avatar avatar" size="small" :style="{ backgroundColor: $config.theme['@primary-color'], color: 'white' }">
           <template #icon><user-outlined /></template>
         </a-avatar>
-        <span>{{ nickname() }}</span>
+        <!-- a phone's header has room for the avatar only -->
+        <span v-if="device !== 'mobile'">{{ nickname() }}</span>
       </span>
       <template #overlay>
         <a-menu class="user-menu-wrapper" @click="handleClickMenu">

@@ -65,6 +65,11 @@
     cursor: pointer;
     transition: color .3s;
 
+    // a phone's header holds the menu, the project view and every action in one row
+    @media only screen and (max-width: 765px) {
+      padding: 0 12px;
+    }
+
     &:hover {
       background: rgba(0, 0, 0, 0.025);
     }
@@ -160,6 +165,16 @@
         .icon {
           font-size: 16px;
           padding: 4px;
+        }
+      }
+
+      @media only screen and (max-width: 765px) {
+        .action {
+          padding: 0 6px;
+
+          .avatar {
+            margin-right: 0;
+          }
         }
       }
     }

@@ -72,7 +72,9 @@
       </table>
       <div class="approve-hint">{{ $t('message.resource.limit.request.expiry.help', { timezone: policy.timezone }) }}</div>
       <div class="approve-comment">{{ $t('label.resource.limit.request.comment') }}</div>
-      <a-textarea v-model:value="form.comment" :maxlength="1024" :autoSize="{ minRows: 2, maxRows: 6 }" />
+      <!-- not lazy: a lazy textarea leaves the model behind the screen while a syllable is composed, and the re-render
+           of its autoSize then writes the model back, which broke Korean syllables typed quickly on a phone -->
+      <a-textarea :lazy="false" v-model:value="form.comment" :maxlength="1024" :autoSize="{ minRows: 2, maxRows: 6 }" />
     </template>
   </a-modal>
 </template>

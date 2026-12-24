@@ -8,9 +8,9 @@ SNUCSE Cloud는 **베타**로 운영 중입니다. 새 계정의 리소스 쿼�
 
 안녕하세요, 서울대학교 컴퓨터공학부 서버 관리자 모임 바쿠스입니다.
 
-SNUCSE Cloud는 컴퓨터공학부 주전공 회원과 허가된 외부 회원에게 가상 머신(인스턴스)을 제공하는 서비스입니다. 필요하면 GPU가 달린 인스턴스도 만들 수 있습니다. [Apache CloudStack](https://cloudstack.apache.org)으로 운영합니다.
+SNUCSE Cloud는 컴퓨터공학부 주전공 회원과 허가된 외부 회원에게 가상 머신(인스턴스)을 제공하는 서비스입니다. 필요하면 GPU 인스턴스도 만들 수 있습니다. [Apache CloudStack](https://cloudstack.apache.org)으로 운영합니다.
 
-| 무엇을 | 어디서 |
+| 작업 | 위치 |
 | --- | --- |
 | 인스턴스 만들기·관리 | 웹 UI <https://cloud.snucse.org> |
 | 인스턴스에 SSH로 접속 | `ssh -p 2222 <유저명>:<SSH 이름>@cloud.snucse.org` |

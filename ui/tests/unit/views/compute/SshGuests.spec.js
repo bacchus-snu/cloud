@@ -129,7 +129,8 @@ describe('the SSH guests tab of an instance', () => {
       const wrapper = await mountTab({ locale: 'ko_KR' })
       const text = wrapper.find('.ssh-guests-accounts').text()
       expect(text).toContain('인스턴스 안의 리눅스 계정으로 로그인')
-      expect(text).toContain('암호 없는 sudo')
+      expect(text).toContain('비밀번호 없이 sudo')
+      expect(text).toContain('doas')
       expect(text).toContain('sudo adduser <이름>')
       expect(text).toContain('칸을 추가해도 계정이 만들어지지는 않으며')
       expect(wrapper.find('.ssh-guests-accounts code').text()).toBe('ubuntu')
@@ -221,7 +222,7 @@ describe('the SSH guests tab of an instance', () => {
         const errors = sectionOf(wrapper, 'debian').findAll('.ssh-guests-error')
         expect(errors).toHaveLength(1)
         expect(errors[0].text()).toContain(en['message.ssh.guests.separator'])
-        expect(errors[0].text()).toContain('Separate names with commas')
+        expect(errors[0].text()).toContain('Separate entries with commas')
         expect(sectionOf(wrapper, 'debian').find('button.ssh-guests-save').attributes('disabled')).toBeDefined()
       }
       await save(wrapper, 'debian')

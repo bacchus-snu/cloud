@@ -49,14 +49,38 @@
             :copyResource="section.command"
             @onClick="$message.success($t('label.copied.clipboard'))" />
         </div>
-        <a-button
-          class="ssh-guests-save"
-          type="primary"
-          :disabled="!section.canSave"
-          :loading="saving === section.account"
-          @click="save(section.account)">
-          {{ $t('label.save') }}
-        </a-button>
+        <div class="ssh-guests-actions">
+          <a-button
+            class="ssh-guests-save"
+            type="primary"
+            :disabled="!section.canSave || !!removing"
+            :loading="saving === section.account"
+            @click="save(section.account)">
+            {{ $t('label.save') }}
+          </a-button>
+          <a-popconfirm
+            v-if="!section.isLogin && section.removeKeys.length > 0"
+            :title="$t('message.ssh.guests.remove.confirm', { account: section.account })"
+            :okText="$t('label.delete')"
+            :cancelText="$t('label.cancel')"
+            @confirm="removeAccount(section.account)">
+            <a-button
+              class="ssh-guests-remove"
+              danger
+              :disabled="!!saving || !!removing"
+              :loading="removing === section.account">
+              {{ $t('label.delete') }}
+            </a-button>
+          </a-popconfirm>
+          <a-button
+            v-else-if="!section.isLogin"
+            class="ssh-guests-remove"
+            danger
+            :disabled="!!saving || !!removing"
+            @click="removeAccount(section.account)">
+            {{ $t('label.delete') }}
+          </a-button>
+        </div>
       </div>
       <div class="ssh-guests-add">
         <div class="ssh-guests-title">{{ $t('label.ssh.guests.add.account') }}</div>
@@ -113,6 +137,7 @@ export default {
       newAccount: '',
       loading: false,
       saving: '',
+      removing: '',
       closed: false
     }
   },
@@ -135,6 +160,7 @@ export default {
         const text = account in this.drafts ? this.drafts[account] : formatGuestList(heldNames)
         const { names, errors } = parseGuestList(text, this.access?.guestPatterns)
         const diff = diffGuestTags(this.tags, account, names)
+        const removeKeys = diffGuestTags(this.tags, account, []).remove
         const changed = JSON.stringify(names) !== JSON.stringify(heldNames)
         return {
           account,
@@ -142,6 +168,7 @@ export default {
           text,
           errors,
           diff,
+          removeKeys,
           command: guestSshCommand(this.access, this.resource, account),
           canSave: errors.length === 0 && changed && (diff.remove.length > 0 || diff.add.length > 0)
         }
@@ -224,7 +251,7 @@ export default {
     },
     async save (account) {
       const section = this.sections.find(item => item.account === account)
-      if (!section?.canSave || this.saving) {
+      if (!section?.canSave || this.saving || this.removing) {
         return
       }
       this.saving = account
@@ -270,6 +297,48 @@ export default {
       if (saved) {
         this.$message.success(this.$t('message.ssh.guests.saved', { account }))
       }
+    },
+    async removeAccount (account) {
+      const section = this.sections.find(item => item.account === account)
+      if (!section || section.isLogin || this.saving || this.removing) {
+        return
+      }
+      if (section.removeKeys.length === 0) {
+        this.added = this.added.filter(item => item !== account)
+        delete this.drafts[account]
+        return
+      }
+      this.removing = account
+      const id = this.resource.id
+      let sent = false
+      let removed = false
+      let failure = null
+      try {
+        const deleting = await postAPI('deleteTags', deleteTagsParams(id, section.removeKeys))
+        sent = true
+        await this.finished(deleting)
+        removed = true
+      } catch (error) {
+        failure = error
+      }
+      if (sent) {
+        eventBus.emit('resource-tags-changed', id)
+      }
+      if (this.closed) {
+        return
+      }
+      if (failure) {
+        this.$notifyError(failure)
+      }
+      const read = await this.fetchTags()
+      this.removing = ''
+      if (removed && read) {
+        this.added = this.added.filter(item => item !== account)
+        delete this.drafts[account]
+      }
+      if (removed) {
+        this.$message.success(this.$t('message.ssh.guests.removed', { account }))
+      }
     }
   }
 }
@@ -310,6 +379,11 @@ export default {
   .ssh-guests-command {
     margin-right: 8px;
   }
+}
+
+.ssh-guests-actions {
+  display: flex;
+  gap: 8px;
 }
 
 .ssh-guests-add-input {

@@ -48,7 +48,7 @@ $ scp data.tar.gz my-vm:
 
    ![접속 게이트웨이의 Credentials 페이지](images/warpgate-credentials.png)
 
-   같은 페이지에서 Password를 설정해도 사용되지 않습니다. 접속 게이트웨이의 로그인은 SNUCSE ID로만 합니다.
+   비밀번호 로그인은 꺼져 있어 이 화면에서 Password를 설정해도 사용할 수 없습니다. 웹 로그인은 SSO(SNUCSE ID 또는 Bacchus)로만 합니다.
 
    Label에 이름(예: 노트북)을, 아래 칸에 `~/.ssh/id_ed25519.pub`의 내용(`ssh-ed25519 AAAA… 이름`)을 붙여 넣고 **Save**를 누릅니다.
 

@@ -41,7 +41,10 @@
         </a-menu-item>
       </a-menu>
     </template>
-    <a-button type="primary">
+    <a-button v-if="compact" type="primary" :title="$t('label.create')">
+      <template #icon><PlusOutlined /></template>
+    </a-button>
+    <a-button v-else type="primary">
       {{ $t('label.create') }}
       <DownOutlined />
     </a-button>
@@ -54,6 +57,13 @@ import kubernetesIcon from '@/assets/icons/kubernetes.svg?inline'
 
 export default {
   name: 'CreateMenu',
+  props: {
+    // a narrow header shows only the icon, so the button stays in reach on a phone
+    compact: {
+      type: Boolean,
+      default: false
+    }
+  },
   beforeCreate () {
     const menuItems = [
       {

@@ -28,7 +28,9 @@
     @cancel="$emit('cancel')">
     <p v-if="kind === 'revoke'">{{ $t('message.resource.limit.request.confirm.revoke') }}</p>
     <div>{{ $t('label.reason') }}</div>
-    <a-textarea v-model:value="reason" :maxlength="1024" :autoSize="{ minRows: 2, maxRows: 6 }" />
+    <!-- not lazy: a lazy textarea leaves the model behind the screen while a syllable is composed, and the re-render
+         of its autoSize then writes the model back, which broke Korean syllables typed quickly on a phone -->
+    <a-textarea :lazy="false" v-model:value="reason" :maxlength="1024" :autoSize="{ minRows: 2, maxRows: 6 }" />
   </a-modal>
 </template>
 

@@ -55,7 +55,7 @@ const wizardParts = ['OwnershipSelection', 'InfoCard', 'DeployButtons', 'Resourc
   'OsBasedImageSelection', 'DiskSizeSelection', 'MultiDiskSelection', 'DiskOfferingSelection', 'ComputeOfferingSelection', 'ComputeSelection',
   'SecurityGroupSelection', 'InstanceNicsNetworkSelectListView', 'DetailsInput', 'DeployInstanceBackupSelection']
 
-const mountWizard = async (apis, config = deployedConfig) => {
+const mountWizard = async (apis, config = deployedConfig, realParts = []) => {
   const store = common.createMockStore({
     app: { device: 'desktop' },
     user: { apis, info: { roletype: 'User', domainid: 'd-1', account: 'student' }, features: {}, zones: [zone] }
@@ -68,7 +68,7 @@ const mountWizard = async (apis, config = deployedConfig) => {
     store,
     i18n: common.createMockI18n('en', {}),
     mocks: { $config: config, $notifyError: jest.fn(), $fetchCpuArchitectureTypes: () => [] },
-    stubs: Object.fromEntries(wizardParts.map(name => [name, true]))
+    stubs: Object.fromEntries(wizardParts.filter(name => !realParts.includes(name)).map(name => [name, true]))
   })
   await flushPromises()
   await flushPromises()
@@ -135,6 +135,92 @@ describe('deploy wizard API guards', () => {
     // with the step shown, a deployment without a network is still refused on the client
     expect(full.vm.networkDeployParams({ networkids: [] })).toBeNull()
     expect(full.vm.networkDeployParams({ networkids: ['n-1'] })).toEqual({ 'iptonetworklist[0].networkid': 'n-1' })
+  })
+
+  describe('the offerings of the chosen template', () => {
+    const offerings = (...names) => ({ listserviceofferingsresponse: { count: names.length, serviceoffering: names.map(id => ({ id, name: id })) } })
+    const offeringCalls = () => getAPI.mock.calls.filter(call => call[0] === 'listServiceOfferings').map(call => call[1])
+    // the server's answer: a stock template runs only without a GPU; without a template every offering is listed
+    const answerFor = (params) => params.templateid ? offerings('cpu') : offerings('cpu', 'gtx1080-1')
+    const names = (wrapper) => wrapper.vm.options.serviceOfferings.map(offering => offering.id)
+
+    const mountWith = (answer, realParts) => {
+      global.allowedApis = studentApis()
+      const others = getAPI.getMockImplementation()
+      getAPI.mockImplementation((command, params) => command === 'listServiceOfferings' ? answer({ ...params }) : others(command, params))
+      return mountWizard(global.allowedApis, deployedConfig, realParts)
+    }
+
+    it('are listed on the first load for the template the page preselects, whichever answer comes last', async () => {
+      const template = { id: 't-stock', name: 'Ubuntu 26.04 LTS', details: {} }
+      const category = { id: 'c-1', name: 'Ubuntu' }
+      const everything = []
+      const others = getAPI.getMockImplementation()
+      getAPI.mockImplementation((command, params) => {
+        if (command === 'listTemplates') {
+          return Promise.resolve({ listtemplatesresponse: { count: 1, template: [template] } })
+        }
+        return command === 'listOsCategories' ? Promise.resolve({ listoscategoriesresponse: { count: 1, oscategory: [category] } }) : others(command, params)
+      })
+      const wrapper = await mountWith(params => params.templateid
+        ? Promise.resolve(answerFor(params))
+        : new Promise(resolve => everything.push(() => resolve(answerFor(params)))), ['OsBasedImageSelection'])
+      await flushPromises()
+      expect(wrapper.vm.form.templateid).toBe('t-stock')
+      expect(everything.length).toBeGreaterThan(0)
+      everything.forEach(answer => answer())
+      await flushPromises()
+      expect(names(wrapper)).toEqual(['cpu'])
+      expect(wrapper.vm.loading.serviceOfferings).toBe(false)
+    })
+
+    it('are not replaced by the slower answer to the first request, which had no template', async () => {
+      const waiting = []
+      const wrapper = await mountWith(params => new Promise(resolve => waiting.push(() => resolve(answerFor(params)))))
+      expect(waiting).toHaveLength(1)
+      wrapper.vm.updateFieldValue('templateid', 't-stock')
+      await flushPromises()
+      expect(waiting).toHaveLength(2)
+      waiting[1]()
+      await flushPromises()
+      expect(names(wrapper)).toEqual(['cpu'])
+      expect(wrapper.vm.loading.serviceOfferings).toBe(false)
+      waiting[0]()
+      await flushPromises()
+      expect(names(wrapper)).toEqual(['cpu'])
+    })
+
+    it('are still loading while only the first request has been answered', async () => {
+      const waiting = []
+      const wrapper = await mountWith(params => new Promise(resolve => waiting.push(() => resolve(answerFor(params)))))
+      wrapper.vm.updateFieldValue('templateid', 't-stock')
+      await flushPromises()
+      waiting[0]()
+      await flushPromises()
+      expect(wrapper.vm.loading.serviceOfferings).toBe(true)
+      waiting[1]()
+      await flushPromises()
+      expect(names(wrapper)).toEqual(['cpu'])
+      expect(wrapper.vm.loading.serviceOfferings).toBe(false)
+    })
+
+    it('stay those of the template when another owner lists them again and when they are searched', async () => {
+      const wrapper = await mountWith(params => Promise.resolve(answerFor(params)))
+      wrapper.vm.updateFieldValue('templateid', 't-stock')
+      await flushPromises()
+      wrapper.vm.fetchOwnerOptions({ selectedAccountType: 'Account', selectedAccount: 'student', selectedDomain: 'd-1' })
+      await flushPromises()
+      expect(offeringCalls().pop().templateid).toBe('t-stock')
+      wrapper.vm.handleSearchFilter('serviceOfferings', { page: 1, pageSize: 10, keyword: 'gtx' })
+      await flushPromises()
+      expect(offeringCalls().pop()).toMatchObject({ templateid: 't-stock', keyword: 'gtx' })
+      expect(names(wrapper)).toEqual(['cpu'])
+
+      // an existing disk may go to any offering of its image or without a GPU: the server is not asked for a template's
+      wrapper.vm.updateFieldValue('volumeid', 'v-1')
+      await flushPromises()
+      expect(offeringCalls().pop().templateid).toBeUndefined()
+    })
   })
 
   it('affinity field hidden without listAffinityGroups', async () => {

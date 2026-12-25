@@ -32,7 +32,7 @@
       :guestOsCategories="options.guestOsCategories"
       :guestOsCategoriesLoading="loading.guestOsCategories"
       :selectedGuestOsCategoryId="selectedGuestOsCategoryId"
-      :imageItems="options.templates"
+      :imageItems="fittingTemplates"
       :imagesLoading="loading.templates"
       :filterOption="filterOption"
       :preFillContent="dataPreFill"
@@ -42,7 +42,7 @@
     <a-form-item v-else>
       <template-iso-selection
         input-decorator="templateid"
-        :items="options.templates"
+        :items="fittingTemplates"
         :selected="tabKey"
         :loading="loading.templates"
         :preFillContent="dataPreFill"
@@ -148,6 +148,7 @@ import _ from 'lodash'
 import { fetchCapabilities } from '@/utils/placement'
 import { instanceName } from '@/utils/instanceName'
 import { loadQuota, remainingStorage } from '@/utils/limits'
+import { imageFitsOffering } from '@/utils/gpuType'
 
 export default {
   name: 'ReinstallVM',
@@ -198,6 +199,7 @@ export default {
       quota: null,
       rootSizeGiB: null,
       currentTemplate: null,
+      currentOffering: null,
       dataPreFill: {
         templateid: this.resource.templateid,
         diskofferingid: this.resource.diskofferingid
@@ -212,6 +214,21 @@ export default {
     this.fetchLimits()
   },
   computed: {
+    // The templates a new root for the instance's offering can be made from (a GPU offering takes only the template made
+    // for its GPU, any other only templates without GPU drivers), and always the one the instance has, which reinstalls
+    // as it is. Until the offering is known every template is listed; the server refuses a choice that does not fit.
+    fittingTemplates () {
+      if (!this.currentOffering) {
+        return this.options.templates
+      }
+      const fitting = {}
+      for (const [filter, entry] of Object.entries(this.options.templates)) {
+        const all = (entry && entry.template) || []
+        const kept = all.filter(t => t.id === this.resource.templateid || imageFitsOffering(t, this.currentOffering, true))
+        fitting[filter] = { ...entry, template: kept, count: Math.max((entry.count || 0) - (all.length - kept.length), kept.length) }
+      }
+      return fitting
+    },
     // The new root is bounded as the root of a new instance is: the operator's floor, raised to the size of the template
     // it is made from (the chosen one, else the one it has), and the remaining storage quota above, to which the root it
     // replaces is added back, since the server counts only the change.
@@ -267,6 +284,11 @@ export default {
         getAPI('listVolumes', { virtualmachineid: this.resource.id, type: 'ROOT', listall: true }).then(response => {
           const root = response?.listvolumesresponse?.volume?.[0]
           this.rootSizeGiB = root && root.size ? Math.floor(Number(root.size) / (1024 * 1024 * 1024)) : null
+        }).catch(() => {})
+      }
+      if (this.resource.serviceofferingid) {
+        getAPI('listServiceOfferings', { id: this.resource.serviceofferingid, state: 'all' }).then(response => {
+          this.currentOffering = response?.listserviceofferingsresponse?.serviceoffering?.[0] || null
         }).catch(() => {})
       }
       getAPI('listTemplates', {

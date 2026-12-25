@@ -365,6 +365,7 @@ import com.cloud.utils.db.SearchCriteria.Func;
 import com.cloud.utils.db.SearchCriteria.Op;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.DomainRouterVO;
+import com.cloud.vm.GpuImages;
 import com.cloud.vm.InstanceGroupVMMapVO;
 import com.cloud.vm.NicVO;
 import com.cloud.vm.UserVmVO;
@@ -4473,8 +4474,45 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
                     srvOffrDomainDetailSearch.entity().getName(), serviceOfferingSearch.entity().setString(ApiConstants.DOMAIN_ID));
         }
 
+        // A user Instance's disk, or a new one from the given template, picks the offerings by the GPUs its template is made for
+        // (GpuImages); that replaces the host tags the current offering has, which would keep a GPU Instance from CPUs.
+        VMTemplateVO imageTemplate = null;
+        boolean newDisk = false;
+        if (vmInstance != null && vmInstance.getType() == VirtualMachine.Type.User) {
+            imageTemplate = _templateDao.findByIdIncludingRemoved(vmInstance.getTemplateId());
+        } else if (vmInstance == null && cmd.getTemplateId() != null) {
+            imageTemplate = _templateDao.findByIdIncludingRemoved(cmd.getTemplateId());
+            if (imageTemplate == null) {
+                throw new InvalidParameterValueException("Unable to find template with the specified ID");
+            }
+            if (caller.getType() != Account.Type.ADMIN) {
+                accountMgr.checkAccess(caller, null, false, imageTemplate);
+            }
+            newDisk = true;
+        }
+        List<String> imageGpuTypes = new ArrayList<>();
+        if (imageTemplate != null) {
+            ResourceTag imageTag = resourceTagDao.findByKey(imageTemplate.getId(), ResourceTag.ResourceObjectType.Template, GpuImages.TAG);
+            imageGpuTypes.addAll(GpuImages.typesOf(imageTag == null ? null : imageTag.getValue()));
+            if (imageGpuTypes.isEmpty()) {
+                serviceOfferingSearch.and("imageNoGpu", serviceOfferingSearch.entity().getVgpuProfileId(), Op.NULL);
+            } else {
+                if (newDisk) {
+                    serviceOfferingSearch.and("imageGpu", serviceOfferingSearch.entity().getVgpuProfileId(), Op.NNULL);
+                    serviceOfferingSearch.and().op("imageGpuType0", serviceOfferingSearch.entity().getHostTag(), Op.FIND_IN_SET);
+                } else {
+                    serviceOfferingSearch.and().op("imageNoGpu", serviceOfferingSearch.entity().getVgpuProfileId(), Op.NULL);
+                    serviceOfferingSearch.or("imageGpuType0", serviceOfferingSearch.entity().getHostTag(), Op.FIND_IN_SET);
+                }
+                for (int i = 1; i < imageGpuTypes.size(); i++) {
+                    serviceOfferingSearch.or("imageGpuType" + i, serviceOfferingSearch.entity().getHostTag(), Op.FIND_IN_SET);
+                }
+                serviceOfferingSearch.cp();
+            }
+        }
+
         List<String> hostTags = new ArrayList<>();
-        if (currentVmOffering != null) {
+        if (currentVmOffering != null && imageTemplate == null) {
             hostTags.addAll(com.cloud.utils.StringUtils.csvTagsToList(currentVmOffering.getHostTag()));
             if (UserVmManager.AllowDifferentHostTagsOfferingsForVmScale.value()) {
                 addVmCurrentClusterHostTags(vmInstance, hostTags);
@@ -4627,6 +4665,10 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
             for (String tag : hostTags) {
                 sc.setParameters("hostTag" + tag, tag);
             }
+        }
+
+        for (int i = 0; i < imageGpuTypes.size(); i++) {
+            sc.setParameters("imageGpuType" + i, imageGpuTypes.get(i));
         }
 
         Pair<List<ServiceOfferingVO>, Integer> uniquePair = _srvOfferingDao.searchAndCount(sc, searchFilter);

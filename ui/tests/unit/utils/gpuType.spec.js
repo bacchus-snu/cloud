@@ -24,6 +24,39 @@ jest.mock('@/api', () => ({ getAPI: jest.fn() }))
 
 const offering = (hosttags, gpucount = 1) => ({ hosttags, gpucount })
 
+describe('the offerings a template runs with', () => {
+  const template = (value) => ({ tags: value === undefined ? [] : [{ key: 'vmagent', value: 'true' }, { key: 'gpu', value }] })
+  const a100Image = template('a100-40g, a100-80g,a6000')
+  const gtxImage = template('gtx1080')
+  const plain = template()
+  const cpu = { hosttags: 'cpu' }
+  const gpuOffering = (hosttags) => ({ hosttags, vgpuprofileid: 'p', gpucount: 1 })
+
+  it('reads the GPU types from the gpu tag, none without it', () => {
+    expect(gpuType.imageGpuTypes(a100Image)).toEqual(['a100-40g', 'a100-80g', 'a6000'])
+    expect(gpuType.imageGpuTypes(plain)).toEqual([])
+    expect(gpuType.imageGpuTypes({})).toEqual([])
+    expect(gpuType.imageGpuTypes(null)).toEqual([])
+  })
+
+  it('gives an offering with a GPU only a template made for its type, whatever the disk', () => {
+    for (const newDisk of [true, false]) {
+      expect(gpuType.imageFitsOffering(a100Image, gpuOffering('a6000'), newDisk)).toBe(true)
+      expect(gpuType.imageFitsOffering(a100Image, gpuOffering('a100-40g,a100-40g-nvswitch'), newDisk)).toBe(true)
+      expect(gpuType.imageFitsOffering(a100Image, gpuOffering('gtx1080'), newDisk)).toBe(false)
+      expect(gpuType.imageFitsOffering(gtxImage, gpuOffering('a6000'), newDisk)).toBe(false)
+      expect(gpuType.imageFitsOffering(plain, gpuOffering('a6000'), newDisk)).toBe(false)
+    }
+  })
+
+  it('makes a new disk of a GPU template only with a GPU, while an existing one moves to the CPU offering', () => {
+    expect(gpuType.imageFitsOffering(a100Image, cpu, true)).toBe(false)
+    expect(gpuType.imageFitsOffering(a100Image, cpu, false)).toBe(true)
+    expect(gpuType.imageFitsOffering(plain, cpu, true)).toBe(true)
+    expect(gpuType.imageFitsOffering(plain, cpu, false)).toBe(true)
+  })
+})
+
 describe('the GPU type of an offering', () => {
   it('is none for an offering without GPUs', () => {
     expect(gpuTypeOf(offering('a100-40g', 0), ['a100-40g'])).toBeNull()

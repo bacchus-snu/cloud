@@ -202,6 +202,7 @@ import com.cloud.resource.ResourceManager;
 import com.cloud.resource.ResourceService;
 import com.cloud.resourcelimit.CheckedReservation;
 import com.cloud.server.ManagementService;
+import com.cloud.server.ResourceTag;
 import com.cloud.service.ServiceOfferingVO;
 import com.cloud.service.dao.ServiceOfferingDao;
 import com.cloud.service.dao.ServiceOfferingDetailsDao;
@@ -225,6 +226,8 @@ import com.cloud.storage.dao.SnapshotDao;
 import com.cloud.storage.dao.SnapshotPolicyDao;
 import com.cloud.storage.dao.VMTemplateDao;
 import com.cloud.storage.dao.VolumeDao;
+import com.cloud.tags.ResourceTagVO;
+import com.cloud.tags.dao.ResourceTagDao;
 import com.cloud.template.VirtualMachineTemplate;
 import com.cloud.user.Account;
 import com.cloud.user.AccountDetailVO;
@@ -315,6 +318,9 @@ public class UserVmManagerImplTest {
 
     @Mock
     private AccountManager accountManager;
+
+    @Mock
+    private ResourceTagDao resourceTagDao;
 
     @Mock
     private AccountService accountService;
@@ -599,6 +605,8 @@ public class UserVmManagerImplTest {
 
         Mockito.when(callerAccount.getType()).thenReturn(Account.Type.ADMIN);
         CallContext.register(callerUser, callerAccount);
+        // offering mocks have a vGPU profile (0L); the tests of GPU images call the check itself
+        lenient().doNothing().when(userVmManagerImpl).checkGpuImage(any(), any(), anyBoolean());
 
         customParameters.put(VmDetailConstants.ROOT_DISK_SIZE, "123");
         customParameters.put(VmDetailConstants.MEMORY, "2048");
@@ -8803,5 +8811,47 @@ public class UserVmManagerImplTest {
             }
         }
         verify(serviceOfferingJoinDao, never()).findById(anyLong());
+    }
+
+    private VMTemplateVO gpuImage(String types) {
+        VMTemplateVO template = Mockito.mock(VMTemplateVO.class);
+        lenient().when(template.getId()).thenReturn(81L);
+        lenient().when(template.getDisplayText()).thenReturn("Ubuntu 26.04 LTS (A100)");
+        ResourceTagVO tag = types == null ? null : new ResourceTagVO(GpuImages.TAG, types, 1L, 1L, 81L,
+                ResourceTag.ResourceObjectType.Template, null, "t-uuid");
+        lenient().when(resourceTagDao.findByKey(81L, ResourceTag.ResourceObjectType.Template, GpuImages.TAG)).thenReturn(tag);
+        return template;
+    }
+
+    private ServiceOffering gpuOffering(String hostTags, boolean gpu) {
+        ServiceOffering offering = Mockito.mock(ServiceOffering.class);
+        lenient().when(offering.getName()).thenReturn(hostTags);
+        lenient().when(offering.getHostTag()).thenReturn(hostTags);
+        lenient().when(offering.getVgpuProfileId()).thenReturn(gpu ? 3L : null);
+        return offering;
+    }
+
+    @Test
+    public void checkGpuImageReadsTheTemplateTag() {
+        Mockito.doCallRealMethod().when(userVmManagerImpl).checkGpuImage(any(), any(), anyBoolean());
+        when(accountManager.isRootAdmin(anyLong())).thenReturn(false);
+        VMTemplateVO a100Image = gpuImage("a100-40g,a100-80g,a6000");
+        userVmManagerImpl.checkGpuImage(a100Image, gpuOffering("a6000", true), true);
+        userVmManagerImpl.checkGpuImage(a100Image, gpuOffering("cpu", false), false);
+        InvalidParameterValueException e = assertThrows(InvalidParameterValueException.class,
+                () -> userVmManagerImpl.checkGpuImage(a100Image, gpuOffering("cpu", false), true));
+        assertTrue(e.getMessage(), e.getMessage().contains("Ubuntu 26.04 LTS (A100)"));
+        assertThrows(InvalidParameterValueException.class,
+                () -> userVmManagerImpl.checkGpuImage(a100Image, gpuOffering("gtx1080", true), false));
+    }
+
+    @Test
+    public void checkGpuImageRefusesAPlainTemplateOnAGpuButNotTheRootAdmin() {
+        Mockito.doCallRealMethod().when(userVmManagerImpl).checkGpuImage(any(), any(), anyBoolean());
+        VMTemplateVO plain = gpuImage(null);
+        when(accountManager.isRootAdmin(anyLong())).thenReturn(false);
+        assertThrows(InvalidParameterValueException.class, () -> userVmManagerImpl.checkGpuImage(plain, gpuOffering("a6000", true), false));
+        when(accountManager.isRootAdmin(anyLong())).thenReturn(true);
+        userVmManagerImpl.checkGpuImage(plain, gpuOffering("a6000", true), false);
     }
 }

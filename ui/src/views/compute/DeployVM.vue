@@ -226,6 +226,7 @@
                       </a-select>
                       <span v-if="selectedTemplateConfiguration && selectedTemplateConfiguration.description">{{ selectedTemplateConfiguration.description }}</span>
                     </a-form-item>
+                    <p v-if="imageType === 'templateid'">{{ $t('message.compute.offering.gpu.image') }}</p>
                     <compute-offering-selection
                       :compute-items="options.serviceOfferings"
                       :selected-template="template ? template : {}"
@@ -2160,7 +2161,7 @@ export default {
         this.form.isoid = null
         this.form.volumeid = null
         this.form.snapshotid = null
-        this.resetFromTemplateConfiguration()
+        this.resetFromTemplateConfiguration(value)
         let template = ''
         for (const entry of Object.values(this.options.templates)) {
           template = entry?.template.find(option => option.id === value) || null
@@ -3446,13 +3447,16 @@ export default {
         delete options[value]
       }
     },
-    resetFromTemplateConfiguration () {
+    // The offerings are listed again for the image: a template's id makes the server list only the offerings a new disk
+    // of it runs with (a template made for GPUs only the offerings of its GPU types, any other only those without a GPU).
+    resetFromTemplateConfiguration (templateId) {
       this.deleteFrom(this.instanceConfig, ['disksize', 'rootdisksize'])
       this.deleteFrom(this.params.serviceOfferings.options, ['templateid', 'cpuspeed', 'cpunumber', 'memory'])
       this.deleteFrom(this.dataPreFill, ['cpuspeed', 'cpunumber', 'memory'])
       this.handleSearchFilter('serviceOfferings', {
         page: 1,
-        pageSize: 10
+        pageSize: 10,
+        ...(templateId ? { templateid: templateId } : {})
       })
     },
     handleTemplateConfiguration () {

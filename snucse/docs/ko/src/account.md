@@ -4,8 +4,8 @@
 
 ![SNUCSE ID 첫 화면: SNUCSE Cloud 안내와 전공 인증](images/snucse-id.png)
 
-- **컴퓨터공학부 주전공**: [SNUCSE ID](https://id.snucse.org)에서 **주전공 인증**을 마치면 "컴퓨터공학부 주전공" 그룹에 들어가고, 그 순간부터 SNUCSE Cloud에 로그인할 수 있습니다. 주전공 인증은 SNU Google Workspace(snu.ac.kr) 계정으로 학과를 확인하는 절차이며, SNUCSE ID 첫 화면에 있습니다.
-- **허가된 외부 회원**: 주전공이 아니지만 사용이 필요하면 <contact@bacchus.snucse.org>로 문의해 주세요. 외부 회원을 위한 **게스트 그룹**을 SNUCSE ID에 신설할 예정이며, 그 그룹에 추가되면 같은 방법으로 로그인할 수 있습니다.
+- **컴퓨터공학부 학부생·대학원생**: [SNUCSE ID](https://id.snucse.org)에서 **전공 인증 (재학증명서)**을 마쳐 **학부생**·**대학원생** 그룹에 가입하면 그때부터 SNUCSE Cloud에 로그인할 수 있습니다(학부 주전공·복수전공은 학부생 그룹, 대학원 주전공은 대학원생 그룹).
+- **허가된 외부 회원**: 위 그룹에 속하지 않지만 사용이 필요하면 <contact@bacchus.snucse.org>로 문의해 주세요. 외부 회원을 위한 **게스트 그룹**을 SNUCSE ID에 신설할 예정이며, 그 그룹에 추가되면 같은 방법으로 로그인할 수 있습니다.
 
 ## 로그인
 

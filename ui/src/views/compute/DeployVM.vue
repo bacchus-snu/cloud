@@ -2413,7 +2413,8 @@ export default {
     },
     handleSubmit (e) {
       console.log('wizard submit')
-      if (this.loading.deploy) return
+      // while the offerings load, the one chosen may be of the image chosen before
+      if (this.loading.deploy || this.loading.serviceOfferings) return
       this.formRef.value.validate().then(async () => {
         const values = toRaw(this.form)
         if (!values.templateid && !values.isoid && !values.volumeid && !values.snapshotid) {
@@ -2852,7 +2853,19 @@ export default {
         if (!('listall' in options) && !['zones', 'pods', 'clusters', 'hosts', 'hypervisors'].includes(name)) {
           options.listall = true
         }
+        // Every list of offerings is that of the image chosen now, also when a search or another owner asks for it, and
+        // only the answer to the last request counts: the first one leaves before a template is preselected, and its
+        // answer, every offering, may come last.
+        let isLatest = () => true
+        if (name === 'serviceOfferings') {
+          options.templateid = (this.imageType === 'templateid' && this.form.templateid) || undefined
+          const request = this.serviceOfferingsRequest = (this.serviceOfferingsRequest || 0) + 1
+          isLatest = () => request === this.serviceOfferingsRequest
+        }
         getAPI(param.list, options).then((response) => {
+          if (!isLatest()) {
+            return resolve(null)
+          }
           param.loading = false
           _.map(response, (responseItem, responseKey) => {
             if (Object.keys(responseItem).length === 0) {
@@ -2910,7 +2923,9 @@ export default {
           param.loading = false
           reject(error)
         }).finally(() => {
-          this.loading[name] = false
+          if (isLatest()) {
+            this.loading[name] = false
+          }
         })
       })
     },

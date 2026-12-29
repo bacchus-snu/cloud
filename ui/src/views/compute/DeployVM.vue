@@ -2413,7 +2413,8 @@ export default {
     },
     handleSubmit (e) {
       console.log('wizard submit')
-      if (this.loading.deploy) return
+      // while the offerings load, the one chosen may be of the image chosen before
+      if (this.loading.deploy || this.loading.serviceOfferings) return
       this.formRef.value.validate().then(async () => {
         const values = toRaw(this.form)
         if (!values.templateid && !values.isoid && !values.volumeid && !values.snapshotid) {

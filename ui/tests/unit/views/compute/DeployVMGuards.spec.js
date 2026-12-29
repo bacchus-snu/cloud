@@ -204,6 +204,23 @@ describe('deploy wizard API guards', () => {
       expect(wrapper.vm.loading.serviceOfferings).toBe(false)
     })
 
+    it('must have loaded before the instance is created', async () => {
+      const waiting = []
+      const wrapper = await mountWith(params => new Promise(resolve => waiting.push(() => resolve(answerFor(params)))))
+      waiting[0]()
+      await flushPromises()
+      wrapper.vm.updateFieldValue('computeofferingid', 'gtx1080-1')
+      wrapper.vm.updateFieldValue('templateid', 't-stock')
+      await flushPromises()
+      const validate = jest.spyOn(wrapper.vm.formRef.value, 'validate').mockReturnValue(new Promise(() => {}))
+      wrapper.vm.handleSubmit()
+      expect(validate).not.toHaveBeenCalled()
+      waiting[1]()
+      await flushPromises()
+      wrapper.vm.handleSubmit()
+      expect(validate).toHaveBeenCalledTimes(1)
+    })
+
     it('stay those of the template when another owner lists them again and when they are searched', async () => {
       const wrapper = await mountWith(params => Promise.resolve(answerFor(params)))
       wrapper.vm.updateFieldValue('templateid', 't-stock')

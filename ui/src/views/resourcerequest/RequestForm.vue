@@ -22,15 +22,18 @@
     :model="form"
     :rules="rules"
     @finish="submit">
+    <request-guide />
     <a-row :gutter="16">
       <a-col :xs="24" :md="8">
         <a-form-item name="cpu" :label="$t('label.resource.limit.request.cpu')">
           <a-input-number v-model:value="form.cpu" :min="0" :precision="0" style="width: 100%" />
+          <div class="request-form-hint">{{ $t('message.resource.limit.request.cpu.help') }}</div>
         </a-form-item>
       </a-col>
       <a-col :xs="24" :md="8">
         <a-form-item name="memoryGib" :label="$t('label.resource.limit.request.memory.gib')">
           <a-input-number v-model:value="form.memoryGib" :min="0" style="width: 100%" />
+          <div class="request-form-hint">{{ $t('message.resource.limit.request.cpu.help') }}</div>
         </a-form-item>
       </a-col>
       <a-col :xs="24" :md="8">
@@ -73,9 +76,13 @@
 import { postAPI } from '@/api'
 import eventBus from '@/config/eventBus'
 import { CHANGED_EVENT, expiryPolicy, formValuesOf, outsideExpiryWindow, requestParams } from '@/utils/resourceLimitRequest'
+import RequestGuide from '@/views/resourcerequest/RequestGuide'
 
 export default {
   name: 'RequestForm',
+  components: {
+    RequestGuide
+  },
   props: {
     gpuTypes: {
       type: Array,

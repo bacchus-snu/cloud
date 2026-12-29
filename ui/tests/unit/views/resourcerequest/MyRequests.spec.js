@@ -198,6 +198,19 @@ describe('Views > Resource requests > MyRequests.vue', () => {
     wrapper.unmount()
   })
 
+  it('shows the guide and its example with the form only, and fills in none of the example', async () => {
+    const wrapper = await mountPage([mockData.rejected])
+    expect(wrapper.find('.request-guide').exists()).toBe(false)
+
+    await buttonLabelled(wrapper, 'New request').trigger('click')
+    const guide = wrapper.find('.request-guide')
+    expect(guide.findAll('.request-guide-tips li')).toHaveLength(4)
+    expect(guide.findAll('dt').map(term => term.text())).toEqual(['vCPUs / memory', 'Storage', 'GPU', 'Expires', 'Reason'])
+    expect(guide.text()).toContain('1 × a100-40g')
+    expect(wrapper.findAll('.request-form-hint').filter(hint => hint.text().startsWith('Only used to run without a GPU'))).toHaveLength(2)
+    expect(wrapper.findComponent(RequestForm).vm.form).toMatchObject({ cpu: 0, memoryGib: 0, storage: 0, reason: '' })
+  })
+
   it('refuses a request without an expiry date while the server requires one', async () => {
     const wrapper = await mountPage([])
 

@@ -33,6 +33,7 @@ const sources = [
   'src/views/resourcerequest/EffectiveQuota.vue',
   'src/views/resourcerequest/MyRequests.vue',
   'src/views/resourcerequest/RequestForm.vue',
+  'src/views/resourcerequest/RequestGuide.vue',
   'src/views/resourcerequest/RequestTable.vue',
   'src/views/resourcerequest/RequestValues.vue'
 ]

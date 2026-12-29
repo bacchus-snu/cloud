@@ -4384,6 +4384,7 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
                     serviceOfferingSearch.and("diskOfferingId", serviceOfferingSearch.entity().getDiskOfferingId(), Op.EQ);
                 }
                 serviceOfferingSearch.cp().cp();
+                serviceOfferingSearch.and("diskOfferingSearch", "rootEncrypt", diskOfferingSearch.entity().getEncrypt(), Op.EQ);
             }
         }
 
@@ -4574,6 +4575,10 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
             if (rootMayTakeNewDiskOffering) {
                 sc.setParameters("rootComputeOnly", true);
                 sc.setParameters("rootWithoutSize", 0L);
+                // The change is refused when it would switch the encryption of the root
+                List<VolumeVO> rootVolumes = volumeDao.findByInstanceAndType(vmId, Volume.Type.ROOT);
+                DiskOfferingVO rootDiskOffering = rootVolumes.isEmpty() ? diskOffering : _diskOfferingDao.findByIdIncludingRemoved(rootVolumes.get(0).getDiskOfferingId());
+                sc.setParameters("rootEncrypt", rootDiskOffering.getEncrypt());
             }
 
             boolean isRootVolumeUsingLocalStorage = virtualMachineManager.isRootVolumeOnLocalStorage(vmId);

@@ -62,6 +62,7 @@ import org.apache.cloudstack.storage.datastore.db.ObjectStoreVO;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.apache.commons.collections.CollectionUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -110,10 +111,13 @@ import com.cloud.storage.BucketVO;
 import com.cloud.storage.DiskOfferingVO;
 import com.cloud.storage.ScopeType;
 import com.cloud.storage.VMTemplateVO;
+import com.cloud.storage.Volume;
+import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.BucketDao;
 import com.cloud.storage.dao.DiskOfferingDao;
 import com.cloud.storage.dao.DiskOfferingDaoImpl;
 import com.cloud.storage.dao.VMTemplateDao;
+import com.cloud.storage.dao.VolumeDao;
 import com.cloud.user.Account;
 import com.cloud.user.AccountManager;
 import com.cloud.user.AccountVO;
@@ -931,6 +935,15 @@ public class QueryManagerImplTest {
         when(diskOfferingDao.createSearchBuilder()).thenReturn(new DiskOfferingDaoImpl() { }.createSearchBuilder());
         when(diskOfferingDao.findByIdIncludingRemoved(30L)).thenReturn(mock(DiskOfferingVO.class));
         when(templateDao.findByIdIncludingRemoved(Mockito.anyLong())).thenReturn(null);
+        // the root has its own disk offering, an encrypted one, unlike that of the service offering
+        VolumeVO root = mock(VolumeVO.class);
+        Mockito.lenient().when(root.getDiskOfferingId()).thenReturn(31L);
+        DiskOfferingVO rootDiskOffering = mock(DiskOfferingVO.class);
+        Mockito.lenient().when(rootDiskOffering.getEncrypt()).thenReturn(true);
+        Mockito.lenient().when(diskOfferingDao.findByIdIncludingRemoved(31L)).thenReturn(rootDiskOffering);
+        VolumeDao volumeDao = mock(VolumeDao.class);
+        Mockito.lenient().when(volumeDao.findByInstanceAndType(7L, Volume.Type.ROOT)).thenReturn(List.of(root));
+        ReflectionTestUtils.setField(queryManager, "volumeDao", volumeDao);
         ReflectionTestUtils.setField(queryManager, "_srvOfferingDao", offeringDao);
         ReflectionTestUtils.setField(queryManager, "_diskOfferingDao", diskOfferingDao);
         ReflectionTestUtils.setField(queryManager, "virtualMachineManager", mock(VirtualMachineManager.class));
@@ -946,6 +959,16 @@ public class QueryManagerImplTest {
         String where = offeringSearchForInstance(VirtualMachine.State.Stopped).getWhereClause().replaceAll("\\s+", " ");
         assertTrue(where, where.contains("( ( diskOfferingSearch.compute_only = ? AND diskOfferingSearch.disk_size <= ? )"
                 + " OR ( service_offering.disk_offering_strictness = ? AND service_offering.disk_offering_id = ? ) )"));
+    }
+
+    @Test
+    public void testStoppedInstanceListsOfferingsWithTheEncryptionOfItsRoot() {
+        SearchCriteria<ServiceOfferingVO> search = offeringSearchForInstance(VirtualMachine.State.Stopped);
+        String where = search.getWhereClause();
+        int encrypt = where.indexOf("diskOfferingSearch.encrypt = ?");
+        assertTrue(where, encrypt >= 0);
+        int parameter = StringUtils.countMatches(where.substring(0, encrypt), "?");
+        assertEquals(true, search.getValues().get(parameter).second());
     }
 
     @Test

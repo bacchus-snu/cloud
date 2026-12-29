@@ -4156,6 +4156,7 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
         String vmTypeStr = cmd.getSystemVmType();
         ServiceOfferingVO currentVmOffering = null;
         DiskOfferingVO diskOffering = null;
+        boolean rootMayTakeNewDiskOffering = false;
         boolean isRecursive = cmd.isRecursive();
         Long zoneId = cmd.getZoneId();
         Integer cpuNumber = cmd.getCpuNumber();
@@ -4220,10 +4221,15 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
                 serviceOfferingSearch.and("idNEQ", serviceOfferingSearch.entity().getId(), SearchCriteria.Op.NEQ);
             }
 
-            if (currentVmOffering.getDiskOfferingStrictness()) {
-                serviceOfferingSearch.and("diskOfferingId", serviceOfferingSearch.entity().getDiskOfferingId(), SearchCriteria.Op.EQ);
+            // As when the offering is changed (UserVmManagerImpl.prepareStoppedVirtualMachineUpgrade): the root of a stopped Instance
+            // keeps its size and takes a disk offering that has none, so such offerings are listed whatever the current one is.
+            rootMayTakeNewDiskOffering = vmInstance.getType() == VirtualMachine.Type.User && vmInstance.getState() == VirtualMachine.State.Stopped;
+            if (!rootMayTakeNewDiskOffering) {
+                if (currentVmOffering.getDiskOfferingStrictness()) {
+                    serviceOfferingSearch.and("diskOfferingId", serviceOfferingSearch.entity().getDiskOfferingId(), SearchCriteria.Op.EQ);
+                }
+                serviceOfferingSearch.and("diskOfferingStrictness", serviceOfferingSearch.entity().getDiskOfferingStrictness(), SearchCriteria.Op.EQ);
             }
-            serviceOfferingSearch.and("diskOfferingStrictness", serviceOfferingSearch.entity().getDiskOfferingStrictness(), SearchCriteria.Op.EQ);
 
             // In case vm is running return only offerings greater than equal to current offering compute and offering's dynamic scalability should match
             if (vmInstance.getState() == VirtualMachine.State.Running) {
@@ -4369,6 +4375,17 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
             serviceOfferingSearch.join("diskOfferingSearch", diskOfferingSearch, JoinBuilder.JoinType.INNER, JoinBuilder.JoinCondition.AND,
                     serviceOfferingSearch.entity().getDiskOfferingId(), diskOfferingSearch.entity().getId(),
                     serviceOfferingSearch.entity().setString("Active"), diskOfferingSearch.entity().getState());
+
+            if (rootMayTakeNewDiskOffering) {
+                serviceOfferingSearch.and().op().op("diskOfferingSearch", "rootComputeOnly", diskOfferingSearch.entity().isComputeOnly(), Op.EQ);
+                serviceOfferingSearch.and("diskOfferingSearch", "rootWithoutSize", diskOfferingSearch.entity().getDiskSize(), Op.LTEQ).cp();
+                serviceOfferingSearch.or().op("diskOfferingStrictness", serviceOfferingSearch.entity().getDiskOfferingStrictness(), Op.EQ);
+                if (currentVmOffering.getDiskOfferingStrictness()) {
+                    serviceOfferingSearch.and("diskOfferingId", serviceOfferingSearch.entity().getDiskOfferingId(), Op.EQ);
+                }
+                serviceOfferingSearch.cp().cp();
+                serviceOfferingSearch.and("diskOfferingSearch", "rootEncrypt", diskOfferingSearch.entity().getEncrypt(), Op.EQ);
+            }
         }
 
         if (cpuNumber != null) {
@@ -4553,6 +4570,15 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
                 sc.setParameters("diskOfferingStrictness", true);
             } else {
                 sc.setParameters("diskOfferingStrictness", false);
+            }
+
+            if (rootMayTakeNewDiskOffering) {
+                sc.setParameters("rootComputeOnly", true);
+                sc.setParameters("rootWithoutSize", 0L);
+                // The change is refused when it would switch the encryption of the root
+                List<VolumeVO> rootVolumes = volumeDao.findByInstanceAndType(vmId, Volume.Type.ROOT);
+                DiskOfferingVO rootDiskOffering = rootVolumes.isEmpty() ? diskOffering : _diskOfferingDao.findByIdIncludingRemoved(rootVolumes.get(0).getDiskOfferingId());
+                sc.setParameters("rootEncrypt", rootDiskOffering.getEncrypt());
             }
 
             boolean isRootVolumeUsingLocalStorage = virtualMachineManager.isRootVolumeOnLocalStorage(vmId);

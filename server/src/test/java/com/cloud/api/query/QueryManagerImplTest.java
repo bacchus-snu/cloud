@@ -44,6 +44,7 @@ import org.apache.cloudstack.api.command.admin.vm.ListAffectedVmsForStorageScope
 import org.apache.cloudstack.api.command.user.account.ListAccountsCmd;
 import org.apache.cloudstack.api.command.user.bucket.ListBucketsCmd;
 import org.apache.cloudstack.api.command.user.event.ListEventsCmd;
+import org.apache.cloudstack.api.command.user.offering.ListServiceOfferingsCmd;
 import org.apache.cloudstack.api.command.user.resource.ListDetailOptionsCmd;
 import org.apache.cloudstack.api.response.DetailOptionsResponse;
 import org.apache.cloudstack.api.response.EventResponse;
@@ -61,10 +62,12 @@ import org.apache.cloudstack.storage.datastore.db.ObjectStoreVO;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.apache.commons.collections.CollectionUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
@@ -101,11 +104,20 @@ import com.cloud.network.Network;
 import com.cloud.network.VNF;
 import com.cloud.network.dao.NetworkVO;
 import com.cloud.server.ResourceTag;
+import com.cloud.service.ServiceOfferingVO;
+import com.cloud.service.dao.ServiceOfferingDao;
+import com.cloud.service.dao.ServiceOfferingDaoImpl;
 import com.cloud.storage.BucketVO;
+import com.cloud.storage.DiskOfferingVO;
 import com.cloud.storage.ScopeType;
 import com.cloud.storage.VMTemplateVO;
+import com.cloud.storage.Volume;
+import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.BucketDao;
+import com.cloud.storage.dao.DiskOfferingDao;
+import com.cloud.storage.dao.DiskOfferingDaoImpl;
 import com.cloud.storage.dao.VMTemplateDao;
+import com.cloud.storage.dao.VolumeDao;
 import com.cloud.user.Account;
 import com.cloud.user.AccountManager;
 import com.cloud.user.AccountVO;
@@ -120,6 +132,7 @@ import com.cloud.utils.db.SearchBuilder;
 import com.cloud.utils.db.SearchCriteria;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine;
+import com.cloud.vm.VirtualMachineManager;
 import com.cloud.vm.dao.VMInstanceDao;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -889,5 +902,79 @@ public class QueryManagerImplTest {
         queryManagerImplSpy.addVmCurrentClusterHostTags(vmInstance, hostTags);
         assertEquals(1, hostTags.size());
         assertTrue(hostTags.contains(tag1));
+    }
+
+    /** The conditions listServiceOfferings searches with for an Instance whose offering is strictly mapped to its disk offering. */
+    private SearchCriteria<ServiceOfferingVO> offeringSearchForInstance(VirtualMachine.State state) {
+        account.setType(Account.Type.ADMIN);
+        ListServiceOfferingsCmd cmd = mock(ListServiceOfferingsCmd.class, invocation ->
+                invocation.getMethod().getReturnType() == Long.class ? null : Mockito.RETURNS_DEFAULTS.answer(invocation));
+        when(cmd.getVirtualMachineId()).thenReturn(7L);
+        Mockito.doReturn(null).when(cmd).getIsSystem();
+        Mockito.doReturn(null).when(cmd).getCpuNumber();
+        Mockito.doReturn(null).when(cmd).getMemory();
+        Mockito.doReturn(null).when(cmd).getCpuSpeed();
+        Mockito.doReturn(null).when(cmd).getEncryptRoot();
+        Mockito.doReturn(null).when(cmd).getGpuEnabled();
+        when(accountManager.finalizeOwner(any(), any(), any(), any())).thenReturn(account);
+        when(accountManager.isRootAdmin(ACCOUNT_ID)).thenReturn(true);
+
+        VMInstanceVO instance = mock(VMInstanceVO.class);
+        when(instance.getType()).thenReturn(VirtualMachine.Type.User);
+        when(instance.getState()).thenReturn(state);
+        when(vmInstanceDao.findById(7L)).thenReturn(instance);
+
+        ServiceOfferingVO current = mock(ServiceOfferingVO.class);
+        when(current.getDiskOfferingId()).thenReturn(30L);
+        when(current.getDiskOfferingStrictness()).thenReturn(true);
+        ServiceOfferingDao offeringDao = mock(ServiceOfferingDao.class);
+        when(offeringDao.createSearchBuilder()).thenReturn(new ServiceOfferingDaoImpl().createSearchBuilder());
+        when(offeringDao.findByIdIncludingRemoved(Mockito.anyLong(), Mockito.anyLong())).thenReturn(current);
+        when(offeringDao.searchAndCount(any(), any())).thenReturn(new Pair<>(List.of(), 0));
+        DiskOfferingDao diskOfferingDao = mock(DiskOfferingDao.class);
+        when(diskOfferingDao.createSearchBuilder()).thenReturn(new DiskOfferingDaoImpl() { }.createSearchBuilder());
+        when(diskOfferingDao.findByIdIncludingRemoved(30L)).thenReturn(mock(DiskOfferingVO.class));
+        when(templateDao.findByIdIncludingRemoved(Mockito.anyLong())).thenReturn(null);
+        // the root has its own disk offering, an encrypted one, unlike that of the service offering
+        VolumeVO root = mock(VolumeVO.class);
+        Mockito.lenient().when(root.getDiskOfferingId()).thenReturn(31L);
+        DiskOfferingVO rootDiskOffering = mock(DiskOfferingVO.class);
+        Mockito.lenient().when(rootDiskOffering.getEncrypt()).thenReturn(true);
+        Mockito.lenient().when(diskOfferingDao.findByIdIncludingRemoved(31L)).thenReturn(rootDiskOffering);
+        VolumeDao volumeDao = mock(VolumeDao.class);
+        Mockito.lenient().when(volumeDao.findByInstanceAndType(7L, Volume.Type.ROOT)).thenReturn(List.of(root));
+        ReflectionTestUtils.setField(queryManager, "volumeDao", volumeDao);
+        ReflectionTestUtils.setField(queryManager, "_srvOfferingDao", offeringDao);
+        ReflectionTestUtils.setField(queryManager, "_diskOfferingDao", diskOfferingDao);
+        ReflectionTestUtils.setField(queryManager, "virtualMachineManager", mock(VirtualMachineManager.class));
+
+        ReflectionTestUtils.invokeMethod(queryManager, "searchForServiceOfferingIdsAndCount", cmd);
+        ArgumentCaptor<SearchCriteria<ServiceOfferingVO>> search = ArgumentCaptor.forClass(SearchCriteria.class);
+        verify(offeringDao).searchAndCount(search.capture(), any());
+        return search.getValue();
+    }
+
+    @Test
+    public void testStoppedInstanceListsOfferingsItsRootCanTake() {
+        String where = offeringSearchForInstance(VirtualMachine.State.Stopped).getWhereClause().replaceAll("\\s+", " ");
+        assertTrue(where, where.contains("( ( diskOfferingSearch.compute_only = ? AND diskOfferingSearch.disk_size <= ? )"
+                + " OR ( service_offering.disk_offering_strictness = ? AND service_offering.disk_offering_id = ? ) )"));
+    }
+
+    @Test
+    public void testStoppedInstanceListsOfferingsWithTheEncryptionOfItsRoot() {
+        SearchCriteria<ServiceOfferingVO> search = offeringSearchForInstance(VirtualMachine.State.Stopped);
+        String where = search.getWhereClause();
+        int encrypt = where.indexOf("diskOfferingSearch.encrypt = ?");
+        assertTrue(where, encrypt >= 0);
+        int parameter = StringUtils.countMatches(where.substring(0, encrypt), "?");
+        assertEquals(true, search.getValues().get(parameter).second());
+    }
+
+    @Test
+    public void testRunningInstanceListsOnlyOfferingsOfItsDiskOffering() {
+        String where = offeringSearchForInstance(VirtualMachine.State.Running).getWhereClause().replaceAll("\\s+", " ");
+        assertTrue(where, where.contains("service_offering.disk_offering_id = ? AND service_offering.disk_offering_strictness = ?"));
+        Assert.assertFalse(where, where.contains("compute_only"));
     }
 }

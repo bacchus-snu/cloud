@@ -1,3 +1,13 @@
+cloudstack (4.23.0.100+snucse.13) unstable; urgency=medium
+
+  * List only the compute offerings that fit the preselected template when
+    the create page first loads.
+  * List the offerings a stopped instance can change to.
+  * Explain quota requests on the request form.
+  * Update the Korean documentation for the SNUCSE ID guest group.
+
+ -- SNUCSE Cloud maintainers <contact@bacchus.snucse.org>  Wed, 30 Dec 2026 14:41:53 +0900
+
 cloudstack (4.23.0.100+snucse.12) unstable; urgency=medium
 
   * Match GPU compute offerings to GPU-tagged images.

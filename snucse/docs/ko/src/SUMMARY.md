@@ -4,6 +4,7 @@
 
 # 시작하기
 
+- [첫 인스턴스 만들기](quickstart.md)
 - [이용 대상과 로그인](account.md)
 - [리소스 쿼터](quota.md)
 
@@ -16,6 +17,7 @@
 - [네트워크](network.md)
 - [GPU](gpu.md)
 - [데이터 꺼내기](rescue.md)
+- [문제 해결](troubleshooting.md)
 
 ---
 

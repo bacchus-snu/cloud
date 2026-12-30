@@ -157,7 +157,6 @@ user data를 바꿔도 이미 실행 중인 운영체제에 다시 적용되지�
 | Debian 12 | `debian` | 첫 부팅 후 접속까지 2~3분 |
 | Fedora 44 | `fedora` | |
 | Rocky Linux 9 | `rocky` | |
-| AlmaLinux 10 | `almalinux` | |
 | AlmaLinux 9 | `almalinux` | |
 | openSUSE Leap 15.6 | `opensuse` | |
 | Arch Linux | `arch` | 첫 부팅 후 접속까지 2~3분 |

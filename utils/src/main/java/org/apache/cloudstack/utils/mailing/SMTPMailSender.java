@@ -59,6 +59,9 @@ public class SMTPMailSender {
     public static final String CONFIG_TIMEOUT = "timeout";
     public static final String CONFIG_CONNECTION_TIMEOUT = "connectiontimeout";
 
+    /** Of the names and the subject: the platform's default is US-ASCII on a server without a locale, which loses Korean. */
+    private static final String CHARSET = "UTF-8";
+
     protected Map<String, String> configs;
     protected String namespace;
 
@@ -191,12 +194,12 @@ public class SMTPMailSender {
             from = sender;
         }
 
-        message.setSender(new InternetAddress(sender.getAddress(), sender.getPersonal()));
-        message.setFrom(new InternetAddress(from.getAddress(), from.getPersonal()));
+        message.setSender(new InternetAddress(sender.getAddress(), sender.getPersonal(), CHARSET));
+        message.setFrom(new InternetAddress(from.getAddress(), from.getPersonal(), CHARSET));
 
         setMailRecipients(message, mailProps.getRecipients(), mailProps.getSubject());
 
-        message.setSubject(mailProps.getSubject());
+        message.setSubject(mailProps.getSubject(), CHARSET);
         message.setSentDate(mailProps.getSentDate() != null ? mailProps.getSentDate() : new Date());
         message.setContent(mailProps.getContent(), mailProps.getContentType());
         message.saveChanges();
@@ -222,7 +225,7 @@ public class SMTPMailSender {
         for (MailAddress recipient : recipients) {
             if (StringUtils.isNotBlank(recipient.getAddress())) {
                 try {
-                    InternetAddress address = new InternetAddress(recipient.getAddress(), recipient.getPersonal());
+                    InternetAddress address = new InternetAddress(recipient.getAddress(), recipient.getPersonal(), CHARSET);
                     message.addRecipient(Message.RecipientType.TO, address);
                 } catch (MessagingException ex) {
                     logger.error(String.format("Unable to create InternetAddres for address [%s].", recipient), ex);

@@ -108,6 +108,9 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
 
     private static final String SWEEP_LOCK = "resource.limit.request.sweep";
     private static final String MAIL_NAMESPACE = "resource.request.smtp";
+    private static final String MAIL_NAME = "SNUCSE Cloud";
+    private static final String MAIL_LINK = "https://cloud.snucse.org";
+    private static final String MAIL_CONTACT = "contact@bacchus.snucse.org";
     private static final String MAIL_TIMEOUT_MILLIS = "30000";
     private static final long DAY_MILLIS = TimeUnit.DAYS.toMillis(1);
     private static final long FIRST_SWEEP_DELAY_SECONDS = 60;
@@ -378,7 +381,7 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
                     current.getUuid(), describe(cpu, memory, storage, gpus, expiry)));
             return current;
         });
-        notifyAfterCommit("Mailing the decision of " + approved, () -> mailDecision(approved, owner, "approved"));
+        notifyAfterCommit("Mailing the decision of " + approved, () -> mailDecision(approved, owner));
         return approved;
     }
 
@@ -398,7 +401,7 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
                     String.format("Resource limit request %s rejected", current.getUuid()));
             return current;
         });
-        notifyAfterCommit("Mailing the decision of " + rejected, () -> mailDecision(rejected, owner, "rejected"));
+        notifyAfterCommit("Mailing the decision of " + rejected, () -> mailDecision(rejected, owner));
         return rejected;
     }
 
@@ -425,7 +428,7 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
                     String.format("Resource limit grant %s revoked", current.getUuid()));
             return current;
         });
-        notifyAfterCommit("Mailing the decision of " + revoked, () -> mailDecision(revoked, owner, "revoked"));
+        notifyAfterCommit("Mailing the decision of " + revoked, () -> mailDecision(revoked, owner));
         return revoked;
     }
 
@@ -1081,25 +1084,69 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
         mail(recipientsOf(approversOf(owner)), subject, body);
     }
 
-    private void mailDecision(ResourceLimitRequestVO request, Account owner, String decision) {
-        String subject = String.format("Your resource limit request %s was %s", request.getUuid(), decision);
-        StringBuilder body = new StringBuilder(String.format("Your resource limit request %s was %s.%n", request.getUuid(), decision));
-        if (request.getState() == ResourceLimitRequestVO.State.Approved) {
-            body.append(String.format("Granted: %s.%n", describe(request.getApprovedCpu(), request.getApprovedMemoryMib(), request.getApprovedStorageGib(),
-                    request.getApprovedGpus(), request.getApprovedExpiry())));
+    private void mailDecision(ResourceLimitRequestVO request, Account owner) {
+        boolean granted = request.getState() != ResourceLimitRequestVO.State.Rejected;
+        String quota = granted ? quotaForMail(request.getApprovedCpu(), request.getApprovedMemoryMib(), request.getApprovedStorageGib(),
+                request.getApprovedGpus(), request.getApprovedExpiry())
+                : quotaForMail(request.getCpu(), request.getMemoryMib(), request.getStorageGib(), request.getGpus(), request.getRequestedExpiry());
+        String subject;
+        String korean;
+        String quotaLabel;
+        String next;
+        String english;
+        switch (request.getState()) {
+            case Approved:
+                subject = "쿼터 신청이 승인되었습니다";
+                korean = "신청하신 쿼터가 승인되었습니다.";
+                quotaLabel = "승인된 쿼터";
+                next = "이제 이 쿼터 안에서 인스턴스를 만들 수 있습니다.";
+                english = "Your quota request was approved. You can now create instances within the quota above.";
+                break;
+            case Rejected:
+                subject = "쿼터 신청이 거절되었습니다";
+                korean = "신청하신 쿼터가 거절되었습니다.";
+                quotaLabel = "신청 내용";
+                next = "내용을 수정해 다시 신청할 수 있습니다.";
+                english = "Your quota request was rejected. You can change it and apply again.";
+                break;
+            default:
+                subject = "쿼터가 회수되었습니다";
+                korean = "승인되었던 쿼터가 회수되었습니다.";
+                quotaLabel = "회수된 쿼터";
+                next = "남은 쿼터를 넘는 인스턴스는 정지된 뒤 다시 시작할 수 없습니다. 계속 필요하면 다시 신청하세요.";
+                english = "Your quota was revoked. Instances over the remaining quota cannot start again once they stop.";
         }
-        if (request.getComment() != null) {
-            body.append(String.format("Comment: %s%n", request.getComment()));
+        StringBuilder body = new StringBuilder(korean).append("\n\n- ").append(quotaLabel).append(": ").append(quota).append('\n');
+        if (StringUtils.isNotBlank(request.getComment())) {
+            body.append("- 운영진 의견: ").append(request.getComment().trim()).append('\n');
         }
-        notifyAccount(owner, subject, body.toString());
+        notifyAccount(owner, subject, body.append('\n').append(next).append("\n\n").append(english).toString());
     }
 
     private void mailExpiryWarning(ResourceLimitRequestVO grant, Account owner, int days) {
-        String subject = String.format("Your resource limit grant %s expires within %d day(s)", grant.getUuid(), days);
-        String body = String.format("Your resource limit grant %s (%s) ends at %s.%nInstances over the remaining quota cannot start after that; "
-                + "to keep the resources, request them again before then.%n", grant.getUuid(), describe(grant.getApprovedCpu(), grant.getApprovedMemoryMib(),
-                grant.getApprovedStorageGib(), grant.getApprovedGpus(), grant.getApprovedExpiry()), formatted(grant.getApprovedExpiry()));
-        notifyAccount(owner, subject, body);
+        String quota = quotaForMail(grant.getApprovedCpu(), grant.getApprovedMemoryMib(), grant.getApprovedStorageGib(), grant.getApprovedGpus(),
+                grant.getApprovedExpiry());
+        notifyAccount(owner, String.format("쿼터가 %d일 안에 만료됩니다", days), String.format("쿼터가 %s에 만료됩니다.\n\n- 만료되는 쿼터: %s\n\n"
+                + "그 뒤에는 남은 쿼터를 넘는 인스턴스를 시작할 수 없습니다. 계속 사용하려면 그 전에 다시 신청하세요.\n\n"
+                + "Your quota ends at the time above. Instances over the remaining quota cannot start after that; to keep it, request it again before then.",
+                formatted(grant.getApprovedExpiry()), quota));
+    }
+
+    /** The items that are not zero, as "vCPU 4개, 메모리 8GiB, 2027-01-31까지". */
+    private String quotaForMail(Long cpu, Long memoryMib, Long storageGib, Map<String, Long> gpus, Date expiry) {
+        List<String> items = new ArrayList<>();
+        if (cpu != null && cpu > 0) {
+            items.add("vCPU " + cpu + "개");
+        }
+        if (memoryMib != null && memoryMib > 0) {
+            items.add("메모리 " + (memoryMib % 1024 == 0 ? memoryMib / 1024 + "GiB" : memoryMib + "MiB"));
+        }
+        if (storageGib != null && storageGib > 0) {
+            items.add("스토리지 " + storageGib + "GiB");
+        }
+        gpus.forEach((type, count) -> items.add("GPU " + type + " " + count + "개"));
+        items.add(expiry == null ? "기한 없음" : expiry.toInstant().atZone(expiryZone()).toLocalDate() + "까지");
+        return String.join(", ", items);
     }
 
     @Override
@@ -1109,7 +1156,8 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
         }
         List<Account> accounts = new ArrayList<>();
         accounts.add(account);
-        mail(recipientsOf(accounts), subject, body);
+        mail(recipientsOf(accounts), String.format("[%s] %s", MAIL_NAME, subject),
+                String.format("안녕하세요, %s입니다.%n%n%s%n%n%s%n문의: %s%n", MAIL_NAME, body, MAIL_LINK, MAIL_CONTACT));
     }
 
     /** @return true, after logging one line, when no relay host is set and so nothing is sent */
@@ -1140,7 +1188,7 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
             return;
         }
         SMTPMailProperties mail = new SMTPMailProperties();
-        mail.setSender(new MailAddress(SmtpSender.value()));
+        mail.setSender(new MailAddress(SmtpSender.value(), MAIL_NAME));
         mail.setSubject(subject);
         mail.setContent(body);
         mail.setContentType("text/plain; charset=utf-8");

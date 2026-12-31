@@ -94,11 +94,11 @@ public interface VMLeaseManager extends Manager {
             "instance.lease.eventscheduler.interval", "86400", "Lease expiry event Scheduler interval in seconds",
             false, List.of(ConfigKey.Scope.Global));
 
-    ConfigKey<String> InstanceLeaseExpiryEventHoursBefore = new ValidatedConfigKey<>(ConfigKey.CATEGORY_ADVANCED, String.class,
-            "instance.lease.expiryevent.hoursbefore", "4,1", "Comma-separated hours before the end of a lease at which its owner is warned " +
-            "(an event, and an e-mail once a mail relay is set), once per hour listed. A lease set inside a window is warned at once, once, " +
-            "for the narrowest window it is in. Empty sends no warnings",
-            true, ConfigKey.Scope.Global, null, VMLeaseManager::validateWarningHours);
+    ConfigKey<String> InstanceLeaseExpiryEventMinutesBefore = new ValidatedConfigKey<>(ConfigKey.CATEGORY_ADVANCED, String.class,
+            "instance.lease.expiryevent.minutesbefore", "240,60", "Comma-separated minutes before the end of a lease at which its owner is warned " +
+            "(an event, and an e-mail once a mail relay is set), once per entry. A lease set inside a window is warned at once, once, for the " +
+            "narrowest window it is in. instance.lease.eventscheduler.interval is how late a warning can be. Empty sends no warnings",
+            true, ConfigKey.Scope.Global, null, VMLeaseManager::validateWarningMinutes);
 
     ConfigKey<Boolean> InstanceLeaseRenewalEnabled = new ConfigKey<>(ConfigKey.CATEGORY_ADVANCED, Boolean.class,
             "instance.lease.renewal.enabled", "true", "Indicates whether the owner of a running Instance may renew its lease, " +
@@ -166,47 +166,47 @@ public interface VMLeaseManager extends Manager {
     }
 
     /**
-     * @return the distinct hours of a warning list, ascending; empty for a blank list
-     * @throws InvalidParameterValueException for an entry that is not a whole number of hours of 1 or more
+     * @return the distinct minutes of a warning list, ascending; empty for a blank list
+     * @throws InvalidParameterValueException for an entry that is not a whole number of minutes of 1 or more
      */
-    static SortedSet<Integer> parseWarningHours(String value) {
-        SortedSet<Integer> hours = new TreeSet<>();
+    static SortedSet<Integer> parseWarningMinutes(String value) {
+        SortedSet<Integer> minutes = new TreeSet<>();
         if (StringUtils.isBlank(value)) {
-            return hours;
+            return minutes;
         }
         for (String entry : value.split(",")) {
-            String hour = entry.trim();
+            String minute = entry.trim();
             int parsed;
             try {
-                parsed = Integer.parseInt(hour);
+                parsed = Integer.parseInt(minute);
             } catch (NumberFormatException e) {
-                throw new InvalidParameterValueException(String.format("%s lists whole hours separated by commas; '%s' is not one",
-                        InstanceLeaseExpiryEventHoursBefore.key(), hour));
+                throw new InvalidParameterValueException(String.format("%s lists whole minutes separated by commas; '%s' is not one",
+                        InstanceLeaseExpiryEventMinutesBefore.key(), minute));
             }
             if (parsed < 1) {
-                throw new InvalidParameterValueException(String.format("%s lists hours of 1 or more; %d is not",
-                        InstanceLeaseExpiryEventHoursBefore.key(), parsed));
+                throw new InvalidParameterValueException(String.format("%s lists minutes of 1 or more; %d is not",
+                        InstanceLeaseExpiryEventMinutesBefore.key(), parsed));
             }
-            hours.add(parsed);
+            minutes.add(parsed);
         }
-        return hours;
+        return minutes;
     }
 
-    static void validateWarningHours(String value) {
-        parseWarningHours(value);
+    static void validateWarningMinutes(String value) {
+        parseWarningMinutes(value);
     }
 
     /**
-     * @return the hour of the narrowest warning window that holds the time left, or null when the lease has ended or is in none
+     * @return the minutes of the narrowest warning window that holds the time left, or null when the lease has ended or is in none
      */
-    static Integer dueWarningHours(SortedSet<Integer> hours, Date expiry, Date now) {
+    static Integer dueWarningMinutes(SortedSet<Integer> minutes, Date expiry, Date now) {
         long left = expiry.getTime() - now.getTime();
         if (left <= 0) {
             return null;
         }
-        for (int hour : hours) {
-            if (left <= hour * 3_600_000L) {
-                return hour;
+        for (int minute : minutes) {
+            if (left <= minute * 60_000L) {
+                return minute;
             }
         }
         return null;

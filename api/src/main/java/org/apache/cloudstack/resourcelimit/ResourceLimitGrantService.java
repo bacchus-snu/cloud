@@ -87,7 +87,7 @@ public interface ResourceLimitGrantService {
             true, ConfigKey.Scope.Global);
 
     ConfigKey<String> SmtpSender = new ConfigKey<>(ConfigKey.CATEGORY_ADVANCED, String.class, "resource.request.smtp.sender", "",
-            "Sender address of resource limit request e-mail.", true, ConfigKey.Scope.Global);
+            "Sender address of resource limit request e-mail, without a name: mails show SNUCSE Cloud.", true, ConfigKey.Scope.Global);
 
     /**
      * Writes the account's resource limits from its approved, unexpired grants and the current account defaults: every
@@ -99,7 +99,8 @@ public interface ResourceLimitGrantService {
 
     /**
      * Mails every enabled user of the account that has an e-mail address, through the relay of the
-     * {@code resource.request.smtp.*} settings. Without a relay host nothing is sent and one line is logged.
+     * {@code resource.request.smtp.*} settings. Without a relay host nothing is sent and one line is logged. The service's
+     * name goes in front of the subject, and a greeting and the links around the body.
      */
     void notifyAccount(Account account, String subject, String body);
 

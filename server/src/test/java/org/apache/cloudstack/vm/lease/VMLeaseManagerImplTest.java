@@ -546,52 +546,92 @@ public class VMLeaseManagerImplTest {
             runWarnings(VM_ID);
             runWarnings(VM_ID);
             assertWarnings(events, 1);
-            assertEquals("4", details(VM_ID).get(VmDetailConstants.INSTANCE_LEASE_EXPIRY_WARNING));
+            assertEquals("240m", details(VM_ID).get(VmDetailConstants.INSTANCE_LEASE_EXPIRY_WARNING));
 
             now = in(35 * HOUR + 1);
             runWarnings(VM_ID);
             runWarnings(VM_ID);
             assertWarnings(events, 2);
-            assertEquals("1", details(VM_ID).get(VmDetailConstants.INSTANCE_LEASE_EXPIRY_WARNING));
+            assertEquals("60m", details(VM_ID).get(VmDetailConstants.INSTANCE_LEASE_EXPIRY_WARNING));
         }
         assertEquals(2, mails.size());
-        assertTrue(mails.get(0), mails.get(0).contains("4 hours"));
-        assertTrue(mails.get(1), mails.get(1).contains("1 hour"));
+        assertTrue(mails.get(0), mails.get(0).contains("4시간 안에 정지됩니다"));
+        assertTrue(mails.get(1), mails.get(1).contains("1시간 안에 정지됩니다"));
     }
 
     @Test
-    public void warningHoursAreASetting() throws Exception {
+    public void warningMinutesAreASetting() throws Exception {
         leaseEnabled(true);
-        setDefault(VMLeaseManager.InstanceLeaseExpiryEventHoursBefore, "24,2");
+        setDefault(VMLeaseManager.InstanceLeaseExpiryEventMinutesBefore, "1440,30");
         gpuVm(State.Running);
         giveLease(VM_ID, in(36 * HOUR), "STOP");
         try (MockedStatic<ActionEventUtils> events = Mockito.mockStatic(ActionEventUtils.class)) {
             now = in(13 * HOUR);
             runWarnings(VM_ID);
-            assertEquals("24", details(VM_ID).get(VmDetailConstants.INSTANCE_LEASE_EXPIRY_WARNING));
-            now = in(34 * HOUR + 30 * 60_000);
+            assertEquals("1440m", details(VM_ID).get(VmDetailConstants.INSTANCE_LEASE_EXPIRY_WARNING));
+            now = in(35 * HOUR + 30 * 60_000);
             runWarnings(VM_ID);
-            assertEquals("2", details(VM_ID).get(VmDetailConstants.INSTANCE_LEASE_EXPIRY_WARNING));
+            assertEquals("30m", details(VM_ID).get(VmDetailConstants.INSTANCE_LEASE_EXPIRY_WARNING));
             assertWarnings(events, 2);
 
-            setDefault(VMLeaseManager.InstanceLeaseExpiryEventHoursBefore, "");
+            setDefault(VMLeaseManager.InstanceLeaseExpiryEventMinutesBefore, "");
             vmDetails.get(VM_ID).remove(VmDetailConstants.INSTANCE_LEASE_EXPIRY_WARNING);
             now = in(35 * HOUR + 59 * 60_000);
             runWarnings(VM_ID);
             assertWarnings(events, 2);
         }
 
-        ValidatedConfigKey<String> key = (ValidatedConfigKey<String>) VMLeaseManager.InstanceLeaseExpiryEventHoursBefore;
-        assertEquals("instance.lease.expiryevent.hoursbefore", key.key());
-        assertEquals("4,1", originalDefaults.get(key));
+        ValidatedConfigKey<String> key = (ValidatedConfigKey<String>) VMLeaseManager.InstanceLeaseExpiryEventMinutesBefore;
+        assertEquals("instance.lease.expiryevent.minutesbefore", key.key());
+        assertEquals("240,60", originalDefaults.get(key));
         assertTrue(key.isDynamic());
         assertEquals(ConfigKey.Scope.Global, key.getScopes().get(0));
-        key.validateValue("24, 2");
+        key.validateValue("1440, 3");
         key.validateValue("");
         for (String invalid : List.of("0", "-1", "x", "4;1", "1.5")) {
             assertThrows(invalid, InvalidParameterValueException.class, () -> key.validateValue(invalid));
         }
-        assertEquals(List.of(1, 4), new ArrayList<>(VMLeaseManager.parseWarningHours("4, 1,4")));
+        assertEquals(List.of(3, 60), new ArrayList<>(VMLeaseManager.parseWarningMinutes("60, 3,60")));
+    }
+
+    @Test
+    public void warningTellsWhenAndWhatInKorean() throws Exception {
+        leaseEnabled(true);
+        setDefault(VMLeaseManager.InstanceLeaseExpiryEventMinutesBefore, "30");
+        gpuVm(State.Running);
+        giveLease(VM_ID, in(20 * 60_000), "STOP");
+        List<String> bodies = new ArrayList<>();
+        Mockito.doAnswer(i -> {
+            mails.add(i.getArgument(1));
+            bodies.add(i.getArgument(2));
+            return null;
+        }).when(vmLeaseManager).mailAccount(any(), anyString(), anyString());
+        try (MockedStatic<ActionEventUtils> events = Mockito.mockStatic(ActionEventUtils.class)) {
+            runWarnings(VM_ID);
+            vmDetails.get(VM_ID).put(VmDetailConstants.INSTANCE_LEASE_EXPIRY_ACTION, "DESTROY");
+            vmDetails.get(VM_ID).remove(VmDetailConstants.INSTANCE_LEASE_EXPIRY_WARNING);
+            runWarnings(VM_ID);
+        }
+        String korean = new SimpleDateFormat("yyyy-MM-dd HH:mm") {{ setTimeZone(TimeZone.getTimeZone("Asia/Seoul")); }}.format(in(20 * 60_000)) + " (KST)";
+        assertTrue(mails.get(0), mails.get(0).endsWith("인스턴스가 30분 안에 정지됩니다"));
+        assertTrue(bodies.get(0), bodies.get(0).contains(korean) && bodies.get(0).contains("디스크는 유지됩니다"));
+        assertTrue(mails.get(1), mails.get(1).endsWith("삭제됩니다"));
+        assertFalse(bodies.get(1), bodies.get(1).contains("디스크는 유지") || bodies.get(1).contains("disks are kept"));
+    }
+
+    @Test
+    public void warnedHoursOfEarlierVersionsStillCount() throws Exception {
+        leaseEnabled(true);
+        gpuVm(State.Running);
+        giveLease(VM_ID, in(3 * HOUR), "STOP");
+        vmDetails.get(VM_ID).put(VmDetailConstants.INSTANCE_LEASE_EXPIRY_WARNING, "4");
+        try (MockedStatic<ActionEventUtils> events = Mockito.mockStatic(ActionEventUtils.class)) {
+            runWarnings(VM_ID);
+            assertWarnings(events, 0);
+            now = in(2 * HOUR + 1);
+            runWarnings(VM_ID);
+            assertWarnings(events, 1);
+        }
     }
 
     @Test
@@ -602,7 +642,7 @@ public class VMLeaseManagerImplTest {
         try (MockedStatic<ActionEventUtils> events = Mockito.mockStatic(ActionEventUtils.class)) {
             vmLeaseManager.setLease(VM_ID, in(5 * 60_000));
             assertWarnings(events, 1);
-            assertEquals("the 1 h window's warning at once", "1", details(VM_ID).get(VmDetailConstants.INSTANCE_LEASE_EXPIRY_WARNING));
+            assertEquals("the 1 h window's warning at once", "60m", details(VM_ID).get(VmDetailConstants.INSTANCE_LEASE_EXPIRY_WARNING));
 
             runWarnings(VM_ID);
             now = in(4 * 60_000);
@@ -1216,7 +1256,7 @@ public class VMLeaseManagerImplTest {
     public void testConfigKeys() {
         List<String> keys = Arrays.stream(vmLeaseManager.getConfigKeys()).map(ConfigKey::key).collect(Collectors.toList());
         assertEquals(List.of("instance.lease.enabled", "instance.lease.scheduler.interval", "instance.lease.eventscheduler.interval",
-                "instance.lease.expiryevent.hoursbefore", "instance.lease.renewal.enabled"), keys);
+                "instance.lease.expiryevent.minutesbefore", "instance.lease.renewal.enabled"), keys);
     }
 
     @Test

@@ -40,6 +40,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
@@ -62,6 +63,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import javax.mail.internet.InternetAddress;
+import javax.mail.internet.MimeMessage;
 import javax.persistence.Column;
 import javax.xml.parsers.DocumentBuilderFactory;
 
@@ -1447,6 +1450,18 @@ public class ResourceLimitRequestServiceImplTest {
         assertTrue("an approver must reach the requesting account and be enabled", service.approversOf(accounts.get(STUDENT)).isEmpty());
     }
 
+    /** Read as a mail program reads it: Korean arrives whole whatever the platform's charset is. */
+    private static void assertMail(FakeSmtpServer.Message mail, String subject, String... parts) throws Exception {
+        MimeMessage message = new MimeMessage(null, new ByteArrayInputStream(mail.data.getBytes(StandardCharsets.ISO_8859_1)));
+        assertEquals("[SNUCSE Cloud] " + subject, message.getSubject());
+        assertEquals("SNUCSE Cloud", ((InternetAddress) message.getFrom()[0]).getPersonal());
+        String body = (String) message.getContent();
+        for (String part : parts) {
+            assertTrue(body, body.contains(part));
+        }
+        assertTrue(body, body.contains("https://cloud.snucse.org") && body.contains("contact@bacchus.snucse.org"));
+    }
+
     @Test
     public void decisionMailsRequester() throws Exception {
         try (FakeSmtpServer server = relay()) {
@@ -1469,9 +1484,9 @@ public class ResourceLimitRequestServiceImplTest {
             for (FakeSmtpServer.Message mail : mails) {
                 assertEquals(Collections.singletonList("student@example.org"), mail.recipients);
             }
-            assertTrue(mails.get(0).data, mails.get(0).data.contains("was approved") && mails.get(0).data.contains("cpu 6") && mails.get(0).data.contains("6 is enough"));
-            assertTrue(mails.get(1).data, mails.get(1).data.contains("was rejected") && mails.get(1).data.contains("already granted"));
-            assertTrue(mails.get(2).data, mails.get(2).data.contains("was revoked") && mails.get(2).data.contains("the term ended"));
+            assertMail(mails.get(0), "쿼터 신청이 승인되었습니다", "승인된 쿼터: vCPU 6개, ", "운영진 의견: 6 is enough", "approved");
+            assertMail(mails.get(1), "쿼터 신청이 거절되었습니다", "신청 내용: vCPU 4개, ", "운영진 의견: already granted", "rejected");
+            assertMail(mails.get(2), "쿼터가 회수되었습니다", "회수된 쿼터: vCPU 6개, ", "운영진 의견: the term ended", "revoked");
         }
     }
 
@@ -1485,8 +1500,7 @@ public class ResourceLimitRequestServiceImplTest {
             assertEquals(1, server.getMessages().size());
             FakeSmtpServer.Message mail = server.getMessages().get(0);
             assertEquals(Collections.singletonList("student@example.org"), mail.recipients);
-            assertTrue(mail.data, mail.data.contains("expires within 7 day(s)"));
-            assertTrue(mail.data, mail.data.contains("2026-11-20 23:59:59 KST"));
+            assertMail(mail, "쿼터가 7일 안에 만료됩니다", "2026-11-20 23:59:59 KST", "만료되는 쿼터: vCPU 8개, ", "GPU a6000 1개, 2026-11-20까지");
         }
     }
 

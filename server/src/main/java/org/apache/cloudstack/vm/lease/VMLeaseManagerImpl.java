@@ -20,6 +20,8 @@ package org.apache.cloudstack.vm.lease;
 
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Date;
@@ -28,6 +30,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.SortedSet;
@@ -112,6 +115,9 @@ public class VMLeaseManagerImpl extends ManagerBase implements VMLeaseManager, C
         StateListener<State, VirtualMachine.Event, VirtualMachine> {
     private static final int ACQUIRE_GLOBAL_LOCK_TIMEOUT_FOR_COOPERATION = 5;   // 5 seconds
     private static final long HOUR_MS = 3_600_000L;
+    private static final long MINUTE_MS = 60_000L;
+    private static final String WARNED_MINUTES = "m";
+    private static final DateTimeFormatter MAIL_DATE = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm '('zzz')'", Locale.ENGLISH);
     private static final String LEASE_DATE_FORMAT = "yyyy-MM-dd HH:mm:ss";
     private static final String JOB_MARKER_PREFIX = "job:";
     private static final String RUN_MARKER_PREFIX = "ms:";
@@ -179,14 +185,16 @@ public class VMLeaseManagerImpl extends ManagerBase implements VMLeaseManager, C
         private final long accountId;
         private final long domainId;
         private final long vmId;
+        private final String event;
         private final String subject;
         private final String body;
 
-        private Warning(UserVmVO vm, String subject, String body) {
+        private Warning(UserVmVO vm, String event, String subject, String body) {
             this.userId = vm.getUserId();
             this.accountId = vm.getAccountId();
             this.domainId = vm.getDomainId();
             this.vmId = vm.getId();
+            this.event = event;
             this.subject = subject;
             this.body = body;
         }
@@ -203,7 +211,7 @@ public class VMLeaseManagerImpl extends ManagerBase implements VMLeaseManager, C
                 InstanceLeaseEnabled,
                 InstanceLeaseSchedulerInterval,
                 InstanceLeaseExpiryEventSchedulerInterval,
-                InstanceLeaseExpiryEventHoursBefore,
+                InstanceLeaseExpiryEventMinutesBefore,
                 InstanceLeaseRenewalEnabled
         };
     }
@@ -656,13 +664,13 @@ public class VMLeaseManagerImpl extends ManagerBase implements VMLeaseManager, C
         if (!InstanceLeaseEnabled.value()) {
             return;
         }
-        SortedSet<Integer> hours = warningHours();
-        if (hours.isEmpty()) {
+        SortedSet<Integer> minutes = warningMinutes();
+        if (minutes.isEmpty()) {
             return;
         }
         Date now = now();
         Set<Long> vmIds = new LinkedHashSet<>();
-        for (UserVmJoinVO instance : userVmJoinDao.listInstancesWithPendingLease(new Date(now.getTime() + hours.last() * HOUR_MS))) {
+        for (UserVmJoinVO instance : userVmJoinDao.listInstancesWithPendingLease(new Date(now.getTime() + minutes.last() * MINUTE_MS))) {
             vmIds.add(instance.getId());
         }
         for (long vmId : vmIds) {
@@ -677,9 +685,9 @@ public class VMLeaseManagerImpl extends ManagerBase implements VMLeaseManager, C
         }
     }
 
-    private SortedSet<Integer> warningHours() {
+    private SortedSet<Integer> warningMinutes() {
         try {
-            return VMLeaseManager.parseWarningHours(InstanceLeaseExpiryEventHoursBefore.value());
+            return VMLeaseManager.parseWarningMinutes(InstanceLeaseExpiryEventMinutesBefore.value());
         } catch (InvalidParameterValueException e) {
             logger.warn("Sending no lease warnings: {}", e.getMessage());
             return new TreeSet<>();
@@ -701,30 +709,37 @@ public class VMLeaseManagerImpl extends ManagerBase implements VMLeaseManager, C
         if (expiry == null || !LeaseActionExecution.PENDING.name().equals(lease.get(VmDetailConstants.INSTANCE_LEASE_EXECUTION))) {
             return null;
         }
-        Integer due = VMLeaseManager.dueWarningHours(warningHours(), expiry, now);
+        Integer due = VMLeaseManager.dueWarningMinutes(warningMinutes(), expiry, now);
         if (due == null) {
             return null;
         }
-        Integer warned = parseHours(lease.get(VmDetailConstants.INSTANCE_LEASE_EXPIRY_WARNING));
+        Integer warned = parseWarned(lease.get(VmDetailConstants.INSTANCE_LEASE_EXPIRY_WARNING));
         if (warned != null && warned <= due) {
             return null;
         }
-        vmInstanceDetailsDao.addDetail(vmId, VmDetailConstants.INSTANCE_LEASE_EXPIRY_WARNING, String.valueOf(due), false);
+        vmInstanceDetailsDao.addDetail(vmId, VmDetailConstants.INSTANCE_LEASE_EXPIRY_WARNING, due + WARNED_MINUTES, false);
         UserVmVO vm = userVmDao.findById(vmId);
         if (vm == null) {
             return null;
         }
         ExpiryAction action = EnumUtils.getEnumIgnoreCase(ExpiryAction.class, lease.get(VmDetailConstants.INSTANCE_LEASE_EXPIRY_ACTION));
-        String within = due == 1 ? "1 hour" : due + " hours";
-        String subject = String.format("The lease of Instance %s ends in under %s", vm.getHostName(), within);
-        String body = String.format("The lease of Instance %s (%s) ends at %s UTC, in under %s. The Instance will then be %s. "
+        boolean destroyed = action == ExpiryAction.DESTROY;
+        boolean wholeHours = due % 60 == 0;
+        int amount = wholeHours ? due / 60 : due;
+        String within = amount + (wholeHours ? " hour" : " minute") + (amount == 1 ? "" : "s");
+        String withinKorean = amount + (wholeHours ? "시간" : "분");
+        String event = String.format("The lease of Instance %s (%s) ends at %s UTC, in under %s. The Instance will then be %s. "
                         + "Renew the lease to keep it running.", vm.getHostName(), vm.getUuid(), formatLeaseDate(expiry), within,
-                action == ExpiryAction.DESTROY ? "destroyed" : "stopped");
-        return new Warning(vm, subject, body);
+                destroyed ? "destroyed" : "stopped");
+        String subject = String.format("%s 인스턴스가 %s 안에 %s됩니다", vm.getHostName(), withinKorean, destroyed ? "삭제" : "정지");
+        String body = String.format("%s 인스턴스의 사용 기한이 %s에 끝나며, 그 뒤 자동으로 %s%n계속 사용하려면 그 전에 사용 기한을 갱신하세요.%n%n"
+                        + "Your instance will be %s at the time above.%s Renew it before then to keep it running.", vm.getHostName(), mailDate(expiry),
+                destroyed ? "삭제됩니다." : "정지됩니다. 디스크는 유지됩니다.", destroyed ? "deleted" : "stopped", destroyed ? "" : " Your disks are kept.");
+        return new Warning(vm, event, subject, body);
     }
 
     private void send(Warning warning) {
-        ActionEventUtils.onActionEvent(warning.userId, warning.accountId, warning.domainId, EventTypes.VM_LEASE_EXPIRING, warning.body, warning.vmId,
+        ActionEventUtils.onActionEvent(warning.userId, warning.accountId, warning.domainId, EventTypes.VM_LEASE_EXPIRING, warning.event, warning.vmId,
                 ApiCommandResourceType.VirtualMachine.toString());
         Account owner = accountDao.findById(warning.accountId);
         if (owner != null) {
@@ -913,6 +928,17 @@ public class VMLeaseManagerImpl extends ManagerBase implements VMLeaseManager, C
         SimpleDateFormat format = new SimpleDateFormat(LEASE_DATE_FORMAT);
         format.setTimeZone(TimeZone.getTimeZone("UTC"));
         return format;
+    }
+
+    /** The window a lease was last warned for, in minutes; without the unit it is in hours, as earlier versions stored it. */
+    private static Integer parseWarned(String value) {
+        boolean minutes = StringUtils.endsWith(value, WARNED_MINUTES);
+        Integer number = parseHours(minutes ? StringUtils.removeEnd(value, WARNED_MINUTES) : value);
+        return number == null || minutes ? number : Integer.valueOf(number * 60);
+    }
+
+    private static String mailDate(Date date) {
+        return MAIL_DATE.format(date.toInstant().atZone(ZoneId.of(ResourceLimitGrantService.ExpiryTimezone.value())));
     }
 
     private static String formatLeaseDate(Date date) {

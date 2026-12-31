@@ -22,7 +22,7 @@ jobs:
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     env:
       # the CloudStack modules this repository changes
-      MODULES: utils,engine/schema,engine/orchestration,server,plugins/hypervisors/kvm
+      MODULES: utils,engine/schema,engine/orchestration,engine/storage,engine/storage/image,server,plugins/hypervisors/kvm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

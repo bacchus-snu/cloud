@@ -25,6 +25,7 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 import javax.inject.Inject;
@@ -413,6 +414,9 @@ public abstract class BaseImageStoreDriverImpl implements ImageStoreDriver {
                 answer = sendToLeastBusyEndpoint(eps, cmd);
             }
             CopyCommandResult result = new CopyCommandResult("", answer);
+            if (!answer.getResult()) {
+                result.setResult(Objects.requireNonNullElse(answer.getDetails(), "The copy command failed"));
+            }
             callback.complete(result);
         }
     }
@@ -445,11 +449,20 @@ public abstract class BaseImageStoreDriverImpl implements ImageStoreDriver {
         String errMsg = null;
         try {
             answer = agentMgr.send(endPoint.getId(), cmd);
-            answer.setContextParam("cmd", cmdExecId.toString());
-            return answer;
+            if (answer != null) {
+                return answer;
+            }
+            errMsg = "no answer";
         }  catch (AgentUnavailableException | OperationTimedoutException e) {
             errMsg = e.toString();
             logger.debug("Failed to send command, due to Agent [id: {}, uuid: {}]: {}", endPoint.getId(), endPoint.getUuid(), e.toString());
+        } finally {
+            // The record counts a command that this server is waiting for; failing to remove it must not change the command's outcome.
+            try {
+                _cmdExecLogDao.expunge(cmdExecId);
+            } catch (RuntimeException e) {
+                logger.warn("Failed to remove the execution record [{}] of a copy command", cmdExecId, e);
+            }
         }
         throw new CloudRuntimeException(String.format("Failed to send command, due to Agent: [id: %s, uuid: %s], %s", endPoint.getId(), endPoint.getUuid(), errMsg));
     }

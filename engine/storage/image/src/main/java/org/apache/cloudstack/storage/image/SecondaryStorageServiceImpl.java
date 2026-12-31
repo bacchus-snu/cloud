@@ -51,7 +51,6 @@ import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.LogManager;
 
 import com.cloud.agent.api.Answer;
-import com.cloud.secstorage.CommandExecLogDao;
 import com.cloud.storage.DataStoreRole;
 import com.cloud.utils.Pair;
 
@@ -61,8 +60,6 @@ public class SecondaryStorageServiceImpl implements SecondaryStorageService {
 
     @Inject
     DataMotionService motionSrv;
-    @Inject
-    CommandExecLogDao _cmdExecLogDao;
     @Inject
     TemplateDataStoreDao templateStoreDao;
     @Inject
@@ -266,12 +263,10 @@ public class SecondaryStorageServiceImpl implements SecondaryStorageService {
                 srcData.getDataStore().delete(srcData);
                 logger.debug("Successfully migrated "+srcData.getUuid());
             }
-            _cmdExecLogDao.expunge(Long.parseLong(answer.getContextParam("cmd")));
             future.complete(res);
         } catch (Exception e) {
             logger.error("Failed to process migrate data callback", e);
             res.setResult(e.toString());
-            _cmdExecLogDao.expunge(Long.parseLong(answer.getContextParam("cmd")));
             future.complete(res);
         }
         return null;

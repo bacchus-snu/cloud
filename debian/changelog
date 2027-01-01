@@ -1,3 +1,23 @@
+cloudstack (4.23.0.100+snucse.15) unstable; urgency=medium
+
+  * Decide by the name of a disk's image which compute offerings with a GPU
+    run it: the Template tag gpu-image and the setting gpu.image.host.tags.
+    An offering without a GPU runs any disk, on every path.
+  * Keep the gpu-image tag of a removed Template, so that its volumes and
+    snapshots run where they did, and create a volume from its own Template.
+  * Write a metrics token into each Instance's metadata, from the secret
+    setting vm.metrics.token.secret.
+  * Change the size of an Instance on a custom offering only while it is
+    stopped, compare quotas with a recount when a session starts, and take
+    only visible ASCII for the names of an Instance's details.
+  * Answer listSnapshots with the Template of the snapshot's volume, and
+    list compute offerings by volume or snapshot.
+  * Show a refusal of updateVirtualMachine to the caller as its own text.
+  * Drop the record of a volume copy with its command, and report a failed
+    copy.
+
+ -- SNUCSE Cloud maintainers <contact@bacchus.snucse.org>  Fri, 01 Jan 2027 23:29:20 +0900
+
 cloudstack (4.23.0.100+snucse.14) unstable; urgency=medium
 
   * Mail users in Korean about quota decisions, quotas about to expire and

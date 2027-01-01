@@ -24,9 +24,11 @@ import org.apache.cloudstack.api.BaseListProjectAndAccountResourcesCmd;
 import org.apache.cloudstack.api.Parameter;
 import org.apache.cloudstack.api.response.ListResponse;
 import org.apache.cloudstack.api.response.ServiceOfferingResponse;
+import org.apache.cloudstack.api.response.SnapshotResponse;
 import org.apache.cloudstack.api.response.TemplateResponse;
 import org.apache.cloudstack.api.response.UserVmResponse;
 import org.apache.cloudstack.api.response.VgpuProfileResponse;
+import org.apache.cloudstack.api.response.VolumeResponse;
 import org.apache.cloudstack.api.response.ZoneResponse;
 import org.apache.commons.lang3.EnumUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -111,6 +113,20 @@ public class ListServiceOfferingsCmd extends BaseListProjectAndAccountResourcesC
             since = "4.20.0")
     private Long templateId;
 
+    @Parameter(name = ApiConstants.VOLUME_ID,
+            type = CommandType.UUID,
+            entityType = VolumeResponse.class,
+            description = "The ID of the volume that listed offerings must run, by the GPU image it holds",
+            since = "4.23.0.100")
+    private Long volumeId;
+
+    @Parameter(name = ApiConstants.SNAPSHOT_ID,
+            type = CommandType.UUID,
+            entityType = SnapshotResponse.class,
+            description = "The ID of the snapshot that listed offerings must run, by the GPU image it holds",
+            since = "4.23.0.100")
+    private Long snapshotId;
+
     @Parameter(name = ApiConstants.VGPU_PROFILE_ID,
             type = CommandType.UUID,
             entityType = VgpuProfileResponse.class,
@@ -183,6 +199,14 @@ public class ListServiceOfferingsCmd extends BaseListProjectAndAccountResourcesC
 
     public Long getTemplateId() {
         return templateId;
+    }
+
+    public Long getVolumeId() {
+        return volumeId;
+    }
+
+    public Long getSnapshotId() {
+        return snapshotId;
     }
 
     public Long getVgpuProfileId() {

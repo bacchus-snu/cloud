@@ -31,8 +31,10 @@ import com.cloud.storage.DiskOfferingVO;
 import com.cloud.storage.Storage;
 import com.cloud.storage.StorageManager;
 import com.cloud.storage.StoragePool;
+import com.cloud.storage.VMTemplateVO;
 import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.DiskOfferingDao;
+import com.cloud.storage.dao.VMTemplateDao;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.storage.snapshot.SnapshotManager;
 import com.cloud.utils.Pair;
@@ -42,12 +44,14 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
 
+import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.ObjectInDataStoreStateMachine;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeDataFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeService;
 import org.apache.cloudstack.framework.async.AsyncCallFuture;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
+import org.apache.cloudstack.storage.datastore.db.VolumeDataStoreDao;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -58,6 +62,7 @@ import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import junit.framework.TestCase;
+import org.springframework.test.util.ReflectionTestUtils;
 
 @RunWith(MockitoJUnitRunner.class)
 public class VolumeServiceTest extends TestCase{
@@ -358,5 +363,24 @@ public class VolumeServiceTest extends TestCase{
         Mockito.when(diskOffering.getEncrypt()).thenReturn(encryption);
         Mockito.when(diskOfferingDaoMock.findByIdIncludingRemoved(diskOfferingId)).thenReturn(diskOffering);
         Mockito.when(diskOfferingDaoMock.findById(diskOfferingId)).thenReturn(diskOffering);
+    }
+
+    @Test
+    public void aVolumeNeverCreatedFromARemovedTemplateIsRemoved() throws Exception {
+        VMTemplateDao templateDao = Mockito.mock(VMTemplateDao.class);
+        Mockito.when(templateDao.findByIdIncludingRemoved(81L)).thenReturn(Mockito.mock(VMTemplateVO.class));
+        ReflectionTestUtils.setField(volumeServiceImplSpy, "templateDao", templateDao);
+        ReflectionTestUtils.setField(volumeServiceImplSpy, "_volumeStoreDao", Mockito.mock(VolumeDataStoreDao.class));
+        Mockito.when(volumeDaoMock.findById(61L)).thenReturn(volumeVoMock);
+        Mockito.when(volumeVoMock.getId()).thenReturn(61L);
+        Mockito.when(volumeVoMock.getPoolId()).thenReturn(null);
+        Mockito.when(volumeVoMock.getTemplateId()).thenReturn(81L);
+        VolumeObject volume = Mockito.mock(VolumeObject.class);
+        Mockito.when(volume.getId()).thenReturn(61L);
+        Mockito.when(volume.getDataStore()).thenReturn(Mockito.mock(DataStore.class));
+
+        Assert.assertTrue(volumeServiceImplSpy.expungeVolumeAsync(volume).get().isSuccess());
+
+        Mockito.verify(volumeDaoMock).remove(61L);
     }
 }

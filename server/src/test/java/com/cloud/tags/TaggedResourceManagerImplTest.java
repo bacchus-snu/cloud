@@ -28,6 +28,8 @@ import com.cloud.user.Account;
 import com.cloud.user.AccountManager;
 import com.cloud.user.dao.AccountDao;
 import com.cloud.utils.db.EntityManager;
+import com.cloud.utils.db.SearchBuilder;
+import com.cloud.utils.db.SearchCriteria;
 import junit.framework.TestCase;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
@@ -159,6 +161,57 @@ public class TaggedResourceManagerImplTest extends TestCase {
             Assert.assertEquals(longest, persisted.getValue().getValue());
             Assert.assertThrows(InvalidParameterValueException.class, () -> taggedResourceManagerImplSpy.createTags(List.of("template-1"),
                     ResourceTag.ResourceObjectType.Template, Map.of("owners", longest + "a"), null));
+        }
+    }
+
+    private ResourceTagVO storedTag(String key, ResourceTag.ResourceObjectType type) {
+        ResourceTagVO tag = new ResourceTagVO(key, "image-1", 5L, 6L, 81L, type, null, "uuid");
+        SearchBuilder<ResourceTagVO> builder = Mockito.mock(SearchBuilder.class);
+        Mockito.lenient().when(builder.entity()).thenReturn(tag);
+        Mockito.lenient().when(builder.create()).thenReturn(Mockito.mock(SearchCriteria.class));
+        Mockito.lenient().when(resourceTagDao.createSearchBuilder()).thenReturn(builder);
+        Mockito.lenient().when(resourceTagDao.search(Mockito.any(), Mockito.isNull())).thenReturn(List.of(tag));
+        return tag;
+    }
+
+    @Test
+    public void onlyARootAdminNamesTheGpuImageOfATemplate() {
+        Account owner = Mockito.mock(Account.class);
+        Mockito.lenient().when(owner.getId()).thenReturn(5L);
+        Mockito.lenient().when(owner.getAccountId()).thenReturn(5L);
+        ResourceTag.ResourceObjectType template = ResourceTag.ResourceObjectType.Template;
+        List<String> ids = List.of("template-1");
+        try (MockedStatic<CallContext> callContextMocked = Mockito.mockStatic(CallContext.class);
+             MockedStatic<com.cloud.utils.db.Transaction> transaction = Mockito.mockStatic(com.cloud.utils.db.Transaction.class)) {
+            transaction.when(() -> com.cloud.utils.db.Transaction.execute(Mockito.any(com.cloud.utils.db.TransactionCallback.class)))
+                    .thenAnswer(i -> ((com.cloud.utils.db.TransactionCallback<?>)i.getArgument(0)).doInTransaction(null));
+            CallContext callContext = Mockito.mock(CallContext.class);
+            callContextMocked.when(CallContext::current).thenReturn(callContext);
+            Mockito.when(callContext.getCallingAccount()).thenReturn(owner);
+
+            Assert.assertThrows(PermissionDeniedException.class, () -> taggedResourceManagerImplSpy.createTags(ids, template, Map.of("gpu-image", "image-1"), null));
+            storedTag("gpu-image", template);
+            for (Map<String, String> tags : Arrays.<Map<String, String>>asList(Map.of("gpu-image", "image-1"), Map.of("GPU-Image", "image-1"), null)) {
+                Assert.assertThrows(PermissionDeniedException.class, () -> taggedResourceManagerImplSpy.deleteTags(ids, template, tags));
+            }
+            Mockito.verify(resourceTagDao, Mockito.never()).persist(Mockito.any());
+            Mockito.verify(resourceTagDao, Mockito.never()).remove(Mockito.anyLong());
+
+            taggedResourceManagerImplSpy.createTags(ids, template, Map.of("owners", "a"), null);
+            taggedResourceManagerImplSpy.createTags(ids, ResourceTag.ResourceObjectType.Volume, Map.of("gpu-image", "a"), null);
+            Mockito.verify(resourceTagDao, Mockito.times(2)).persist(Mockito.any());
+            storedTag("owners", template);
+            Assert.assertTrue(taggedResourceManagerImplSpy.deleteTags(ids, template, null));
+            storedTag("gpu-image", ResourceTag.ResourceObjectType.Volume);
+            Assert.assertTrue(taggedResourceManagerImplSpy.deleteTags(ids, ResourceTag.ResourceObjectType.Volume, null));
+            Mockito.verify(resourceTagDao, Mockito.times(2)).remove(Mockito.anyLong());
+
+            Mockito.when(accountManager.isRootAdmin(5L)).thenReturn(true);
+            taggedResourceManagerImplSpy.createTags(ids, template, Map.of("gpu-image", "image-1"), null);
+            Mockito.verify(resourceTagDao, Mockito.times(3)).persist(Mockito.any());
+            storedTag("gpu-image", template);
+            Assert.assertTrue(taggedResourceManagerImplSpy.deleteTags(ids, template, null));
+            Mockito.verify(resourceTagDao, Mockito.times(3)).remove(Mockito.anyLong());
         }
     }
 }

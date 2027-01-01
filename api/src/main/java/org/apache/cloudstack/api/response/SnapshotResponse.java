@@ -79,6 +79,18 @@ public class SnapshotResponse extends BaseResponseWithTagInformation implements 
     @Param(description = "state of the disk volume")
     private String volumeState;
 
+    @SerializedName(ApiConstants.TEMPLATE_ID)
+    @Param(description = "The ID of the Template of the Snapshot's volume, also when that volume or Template has been removed", since = "4.23.0.100")
+    private String templateId;
+
+    @SerializedName("templatename")
+    @Param(description = "The name of the Template of the Snapshot's volume", since = "4.23.0.100")
+    private String templateName;
+
+    @SerializedName("templatedisplaytext")
+    @Param(description = "An alternate display text of the Template of the Snapshot's volume", since = "4.23.0.100")
+    private String templateDisplayText;
+
     @SerializedName(ApiConstants.CREATED)
     @Param(description = "The date the Snapshot was created")
     private Date created;
@@ -226,6 +238,30 @@ public class SnapshotResponse extends BaseResponseWithTagInformation implements 
 
     public void setVolumeState(String volumeState) {
         this.volumeState = volumeState;
+    }
+
+    public String getTemplateId() {
+        return templateId;
+    }
+
+    public void setTemplateId(String templateId) {
+        this.templateId = templateId;
+    }
+
+    public String getTemplateName() {
+        return templateName;
+    }
+
+    public void setTemplateName(String templateName) {
+        this.templateName = templateName;
+    }
+
+    public String getTemplateDisplayText() {
+        return templateDisplayText;
+    }
+
+    public void setTemplateDisplayText(String templateDisplayText) {
+        this.templateDisplayText = templateDisplayText;
     }
 
     public void setCreated(Date created) {

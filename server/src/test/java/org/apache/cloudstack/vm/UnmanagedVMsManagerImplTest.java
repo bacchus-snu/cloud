@@ -1609,4 +1609,16 @@ public class UnmanagedVMsManagerImplTest {
         details.put("key", "not-a-number");
         unmanagedVMsManager.getDetailAsInteger("key", details);
     }
+
+    @Test
+    public void anImportRefusesADetailNameTheDatabaseTakesForAnother() {
+        ImportUnmanagedInstanceCmd cmd = Mockito.mock(ImportUnmanagedInstanceCmd.class);
+        when(cmd.getName()).thenReturn("TestInstance");
+        when(cmd.getDomainId()).thenReturn(null);
+        when(cmd.getDetails()).thenReturn(new HashMap<>(Map.of("cpuNumb\u00e9r", "64")));
+        try (MockedConstruction<CheckedReservation> ignored = Mockito.mockConstruction(CheckedReservation.class)) {
+            InvalidParameterValueException e = Assert.assertThrows(InvalidParameterValueException.class, () -> unmanagedVMsManager.importUnmanagedInstance(cmd));
+            Assert.assertTrue(e.getMessage(), e.getMessage().contains("[cpuNumb\u00e9r]"));
+        }
+    }
 }

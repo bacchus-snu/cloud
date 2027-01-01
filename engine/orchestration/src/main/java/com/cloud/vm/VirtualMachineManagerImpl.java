@@ -1415,6 +1415,18 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         _resourceLimitMgr.checkWithinQuota(owner, offering, template);
     }
 
+    /**
+     * The compute offering of a stopped Instance changes only while its row is locked and Stopped, so once the Instance is Starting its
+     * offering stays; one read before that may have been replaced in between.
+     */
+    private void checkOfferingUnchanged(VMInstanceVO vm, ServiceOffering readBeforeStarting) throws ConcurrentOperationException {
+        VMInstanceVO current = _vmDao.findById(vm.getId());
+        if (current == null || !VirtualMachineManager.isSameComputeOffering(readBeforeStarting, _offeringDao.findById(vm.getId(), current.getServiceOfferingId()))) {
+            throw new ConcurrentOperationException(String.format("The compute offering of Instance %s changed while the Instance was starting; start it again",
+                    vm.getUuid()));
+        }
+    }
+
     @Override
     public void orchestrateStart(final String vmUuid, final Map<VirtualMachineProfile.Param, Object> params, final DeploymentPlan planToDeploy, final DeploymentPlanner planner)
             throws InsufficientCapacityException, ConcurrentOperationException, ResourceUnavailableException {
@@ -1483,6 +1495,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             boolean reuseVolume = true;
             final DataCenterDeployment originalPlan = plan;
 
+            checkOfferingUnchanged(vm, offering);
             checkIfTemplateNeededForCreatingVmVolumes(vm);
 
             int retry = StartRetry.value();
@@ -5607,10 +5620,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         Transaction.execute(new TransactionCallbackNoReturn() {
             @Override
             public void doInTransactionWithoutResult(TransactionStatus status) {
-                for (UsageEventVO.DynamicParameters parameter : List.of(UsageEventVO.DynamicParameters.cpuNumber, UsageEventVO.DynamicParameters.cpuSpeed,
-                        UsageEventVO.DynamicParameters.memory)) {
-                    vmInstanceDetailsDao.removeDetail(vmId, parameter.name());
-                }
+                vmInstanceDetailsDao.listDetails(vmId).stream().filter(detail -> VmDetailConstants.sizeDetail(detail.getName()) != null)
+                        .forEach(detail -> vmInstanceDetailsDao.remove(detail.getId()));
             }
         });
     }

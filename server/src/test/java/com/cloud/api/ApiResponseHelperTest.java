@@ -52,11 +52,13 @@ import org.apache.cloudstack.api.response.GuestOSCategoryResponse;
 import org.apache.cloudstack.api.response.IpQuarantineResponse;
 import org.apache.cloudstack.api.response.NicSecondaryIpResponse;
 import org.apache.cloudstack.api.response.ResourceIconResponse;
+import org.apache.cloudstack.api.response.SnapshotResponse;
 import org.apache.cloudstack.api.response.TemplateResponse;
 import org.apache.cloudstack.api.response.UnmanagedInstanceResponse;
 import org.apache.cloudstack.api.response.UsageRecordResponse;
 import org.apache.cloudstack.api.response.TrafficTypeResponse;
 import org.apache.cloudstack.context.CallContext;
+import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotInfo;
 import org.apache.cloudstack.usage.UsageService;
 import org.apache.cloudstack.vm.UnmanagedInstanceTO;
 
@@ -83,7 +85,12 @@ import com.cloud.server.ResourceIcon;
 import com.cloud.server.ResourceIconManager;
 import com.cloud.server.ResourceTag;
 import com.cloud.storage.GuestOsCategory;
+import com.cloud.storage.Snapshot;
 import com.cloud.storage.VMTemplateVO;
+import com.cloud.storage.Volume;
+import com.cloud.storage.VolumeVO;
+import com.cloud.storage.dao.VMTemplateDao;
+import com.cloud.storage.dao.VolumeDao;
 import com.cloud.usage.UsageVO;
 import com.cloud.user.Account;
 import com.cloud.user.AccountManager;
@@ -799,5 +806,48 @@ public class ApiResponseHelperTest {
             Assert.assertEquals(expected.getVmId(), response.getVmId());
             Assert.assertEquals(expected.getVmName(), response.getVmName());
         }
+    }
+
+    private SnapshotResponse responseForSnapshotOfVolume(Date volumeRemoved, Long templateId) {
+        SnapshotInfo snapshot = Mockito.mock(SnapshotInfo.class);
+        Mockito.lenient().when(snapshot.getVolumeId()).thenReturn(9L);
+        Mockito.lenient().when(snapshot.getRecurringType()).thenReturn(Snapshot.Type.MANUAL);
+        VolumeVO volume = Mockito.mock(VolumeVO.class);
+        Mockito.lenient().when(volume.getVolumeType()).thenReturn(Volume.Type.ROOT);
+        Mockito.lenient().when(volume.getState()).thenReturn(Volume.State.Ready);
+        Mockito.lenient().when(volume.getInstanceId()).thenReturn(null);
+        Mockito.lenient().when(volume.getRemoved()).thenReturn(volumeRemoved);
+        Mockito.lenient().when(volume.getTemplateId()).thenReturn(templateId);
+        VMTemplateVO template = Mockito.mock(VMTemplateVO.class);
+        Mockito.lenient().when(template.getUuid()).thenReturn("template-uuid");
+        Mockito.lenient().when(template.getName()).thenReturn("template-name");
+        Mockito.lenient().when(template.getDisplayText()).thenReturn("Template Text");
+        VMTemplateDao templateDao = Mockito.mock(VMTemplateDao.class);
+        Mockito.lenient().when(templateDao.findByIdIncludingRemoved(81L)).thenReturn(template);
+        ReflectionTestUtils.setField(apiResponseHelper, "_templateDao", templateDao);
+        VolumeDao volumeDao = Mockito.mock(VolumeDao.class);
+        Mockito.lenient().when(volumeDao.findById(9L)).thenReturn(volumeRemoved == null ? volume : null);
+        Mockito.lenient().when(volumeDao.findByIdIncludingRemoved(9L)).thenReturn(volume);
+        Object previousVolumeDao = ReflectionTestUtils.getField(ApiDBUtils.class, "s_volumeDao");
+        ReflectionTestUtils.setField(ApiDBUtils.class, "s_volumeDao", volumeDao);
+        try (MockedStatic<ApiDBUtils> apiDbUtils = Mockito.mockStatic(ApiDBUtils.class)) {
+            apiDbUtils.when(() -> ApiDBUtils.findAccountById(anyLong())).thenReturn(accountVOMock);
+            apiDbUtils.when(() -> ApiDBUtils.findDomainById(anyLong())).thenReturn(domainVOMock);
+            Mockito.lenient().when(domainVOMock.getPath()).thenReturn("/");
+            apiDbUtils.when(() -> ApiDBUtils.findVolumeById(9L)).thenCallRealMethod();
+            return apiResponseHelper.createSnapshotResponse(snapshot);
+        } finally {
+            ReflectionTestUtils.setField(ApiDBUtils.class, "s_volumeDao", previousVolumeDao);
+        }
+    }
+
+    @Test
+    public void aSnapshotResponseStatesTheTemplateOfItsVolume() {
+        SnapshotResponse response = responseForSnapshotOfVolume(null, 81L);
+        assertEquals("template-uuid", response.getTemplateId());
+        assertEquals("template-name", response.getTemplateName());
+        assertEquals("Template Text", response.getTemplateDisplayText());
+        assertEquals("the volume is removed", "template-uuid", responseForSnapshotOfVolume(new Date(), 81L).getTemplateId());
+        assertNull("the volume has no template", responseForSnapshotOfVolume(null, null).getTemplateId());
     }
 }

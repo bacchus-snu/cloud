@@ -42,6 +42,7 @@ import com.cloud.host.Host;
 import com.cloud.host.HostVO;
 import com.cloud.host.dao.HostDao;
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
+import com.cloud.server.ResourceTag;
 import com.cloud.server.ResourceTag.ResourceObjectType;
 import com.cloud.storage.Storage;
 import com.cloud.storage.Storage.ImageFormat;
@@ -823,7 +824,12 @@ public class VMTemplateDaoImpl extends GenericDaoBase<VMTemplateVO, Long> implem
             if (vo.getFormat() == ImageFormat.ISO) {
                 _tagsDao.removeByIdAndType(id, ResourceObjectType.ISO);
             } else {
-                _tagsDao.removeByIdAndType(id, ResourceObjectType.Template);
+                // the volumes and snapshots made from the template hold the GPU image that this tag names
+                for (ResourceTag tag : _tagsDao.listBy(id, ResourceObjectType.Template)) {
+                    if (!DiskGpuImageDao.TEMPLATE_TAG.equals(tag.getKey())) {
+                        _tagsDao.remove(tag.getId());
+                    }
+                }
             }
         }
 

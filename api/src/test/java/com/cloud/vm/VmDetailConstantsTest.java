@@ -53,4 +53,26 @@ public class VmDetailConstantsTest {
         assertFalse(VmDetailConstants.isNamingDetail("keyboard"));
         assertNull(VmDetailConstants.namingDetail(null));
     }
+
+    @Test
+    public void theNamesOfDetailsAreVisibleAsciiWithSpacesOnlyInside() {
+        for (String name : java.util.List.of("keyboard", "a", "my note-1", "!", "~", "External:x", "extraconfig-1", "cpuNumber", "cpuSpeed", "memory")) {
+            org.junit.Assert.assertTrue(name, VmDetailConstants.isPlainName(name));
+            VmDetailConstants.checkNames(java.util.Map.of(name, "x"));
+        }
+        for (String name : java.util.List.of("", " ", "a ", " a", "a\t", "a\nb", "a\n", "a\u0000", "a\u007f", "k\u00e9yboard", "\u212aeyboard", "a\u00a0", "a\u200b", "\ud55c\uae00")) {
+            org.junit.Assert.assertFalse(name, VmDetailConstants.isPlainName(name));
+            com.cloud.exception.InvalidParameterValueException e = org.junit.Assert.assertThrows(name, com.cloud.exception.InvalidParameterValueException.class,
+                    () -> VmDetailConstants.checkNames(java.util.Map.of("keyboard", "us", name, "x")));
+            org.junit.Assert.assertTrue(e.getMessage(), e.getMessage().contains("[" + name + "]"));
+        }
+        VmDetailConstants.checkNames(null);
+    }
+
+    @Test
+    public void aSizeDetailIsSpelledExactly() {
+        for (String name : java.util.List.of("CPUNUMBER", "cpunumber", "CpuSpeed", "Memory")) {
+            org.junit.Assert.assertThrows(name, com.cloud.exception.InvalidParameterValueException.class, () -> VmDetailConstants.checkNames(java.util.Map.of(name, "2")));
+        }
+    }
 }

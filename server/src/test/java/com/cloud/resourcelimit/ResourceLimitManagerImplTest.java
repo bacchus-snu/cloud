@@ -34,6 +34,7 @@ import org.apache.cloudstack.api.response.TaggedResourceLimitAndCountResponse;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.impl.ConfigDepotImpl;
+import org.apache.cloudstack.reservation.ReservationVO;
 import org.apache.cloudstack.reservation.dao.ReservationDao;
 import org.apache.cloudstack.resourcelimit.Reserver;
 import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreDao;
@@ -1581,7 +1582,7 @@ public class ResourceLimitManagerImplTest {
     }
 
     private void quotaCount(Resource.ResourceType type, String tag, long count) {
-        Mockito.lenient().when(resourceCountDao.getResourceCount(QUOTA_ACCOUNT_ID, Resource.ResourceOwnerType.Account, type, tag)).thenReturn(count);
+        Mockito.lenient().doReturn(count).when(resourceLimitManager).recalculateAccountResourceCount(QUOTA_ACCOUNT_ID, type, tag);
     }
 
     private ServiceOffering offeringTagged(String hostTags) {
@@ -1689,5 +1690,90 @@ public class ResourceLimitManagerImplTest {
         } catch (ResourceAllocationException e) {
             Assert.fail("storage kept over the quota does not refuse a start: " + e.getMessage());
         }
+    }
+
+    private static final List<Resource.ResourceType> SIZE_TYPES = List.of(Resource.ResourceType.cpu, Resource.ResourceType.memory, Resource.ResourceType.gpu);
+
+    /** The account has two Instances, of 4 CPUs, 4096 MB and 1 GPU each, under the tag if one is given, while its counts are stored as given. */
+    private ResourceCountVO[] storedCountsOfTwoInstances(String tag, long stored) {
+        List<UserVmJoinVO> vms = new ArrayList<>();
+        for (long id : new long[] {31L, 32L}) {
+            UserVmJoinVO vm = Mockito.mock(UserVmJoinVO.class);
+            Mockito.lenient().when(vm.getId()).thenReturn(id);
+            Mockito.lenient().when(vm.getCpu()).thenReturn(4);
+            Mockito.lenient().when(vm.getRamSize()).thenReturn(4096);
+            Mockito.lenient().when(vm.getGpuCount()).thenReturn(1);
+            vms.add(vm);
+        }
+        if (tag != null) {
+            Mockito.lenient().when(serviceOfferingDao.listIdsByHostTag(tag)).thenReturn(List.of(5L));
+        }
+        Mockito.lenient().when(userVmJoinDao.listByAccountServiceOfferingTemplateAndNotInState(Mockito.eq(QUOTA_ACCOUNT_ID), Mockito.anyList(),
+                tag == null ? Mockito.isNull() : Mockito.eq(List.of(5L)), Mockito.any())).thenReturn(vms);
+        ResourceCountVO[] counts = new ResourceCountVO[SIZE_TYPES.size()];
+        for (int i = 0; i < counts.length; i++) {
+            Resource.ResourceType type = SIZE_TYPES.get(i);
+            counts[i] = new ResourceCountVO(type, stored, QUOTA_ACCOUNT_ID, Resource.ResourceOwnerType.Account, tag);
+            org.springframework.test.util.ReflectionTestUtils.setField(counts[i], "id", 100L + i);
+            Mockito.lenient().when(resourceCountDao.findByOwnerAndTypeAndTag(QUOTA_ACCOUNT_ID, Resource.ResourceOwnerType.Account, type, tag)).thenReturn(counts[i]);
+            Mockito.lenient().when(resourceCountDao.getResourceCount(QUOTA_ACCOUNT_ID, Resource.ResourceOwnerType.Account, type, tag)).thenReturn(stored);
+        }
+        return counts;
+    }
+
+    private static final long[] SIZE_OF_TWO_INSTANCES = {8L, 8192L, 2L};
+
+    @Test
+    public void checkWithinQuotaComparesTheLimitsWithWhatTheInstancesAddUpTo() {
+        Account owner = quotaAccount();
+        for (String tag : Arrays.asList(null, "htag1")) {
+            for (int exceeded = 0; exceeded < SIZE_TYPES.size(); exceeded++) {
+                ResourceCountVO[] counts = storedCountsOfTwoInstances(tag, 0L);
+                for (int i = 0; i < SIZE_TYPES.size(); i++) {
+                    quotaLimit(SIZE_TYPES.get(i), tag, i == exceeded ? SIZE_OF_TWO_INSTANCES[i] - 1 : SIZE_OF_TWO_INSTANCES[i]);
+                }
+
+                String refusal = quotaRefusal(owner, offeringTagged(tag));
+
+                Assert.assertNotNull("the stored count is below the limit", refusal);
+                Assert.assertTrue(refusal, refusal.contains(SIZE_TYPES.get(exceeded).getName()) && refusal.contains(" is " + SIZE_OF_TWO_INSTANCES[exceeded]));
+                Assert.assertEquals("the stored count is corrected", SIZE_OF_TWO_INSTANCES[exceeded], counts[exceeded].getCount());
+                Mockito.verify(resourceCountDao, Mockito.atLeastOnce()).update(counts[exceeded].getId(), counts[exceeded]);
+
+                storedCountsOfTwoInstances(tag, 1000000L);
+                quotaLimit(SIZE_TYPES.get(exceeded), tag, SIZE_OF_TWO_INSTANCES[exceeded]);
+                Assert.assertNull("the stored count is above the limit", quotaRefusal(owner, offeringTagged(tag)));
+            }
+        }
+    }
+
+    @Test
+    public void checkWithinQuotaRecountsNothingUnderAnUnlimitedLimit() {
+        Account owner = quotaAccount();
+        for (String tag : Arrays.asList(null, "htag1")) {
+            storedCountsOfTwoInstances(tag, 1000000L);
+            SIZE_TYPES.forEach(type -> quotaLimit(type, tag, Resource.RESOURCE_UNLIMITED));
+            Assert.assertNull(quotaRefusal(owner, offeringTagged(tag)));
+        }
+        Mockito.verifyNoInteractions(userVmJoinDao, resourceCountDao, reservationDao);
+    }
+
+    /** A change that is being checked reserves the negative of what it replaces, without a resource: the Instance still has that. */
+    @Test
+    public void aRecountTakesNoReservationOfAChangeInProgressForADestroyedInstance() {
+        Account owner = quotaAccount();
+        storedCountsOfTwoInstances(null, 0L);
+        for (int i = 0; i < SIZE_TYPES.size(); i++) {
+            quotaLimit(SIZE_TYPES.get(i), null, SIZE_OF_TWO_INSTANCES[i]);
+            List<ReservationVO> reservations = List.of(new ReservationVO(QUOTA_ACCOUNT_ID, 1L, SIZE_TYPES.get(i), null, -1L),
+                    new ReservationVO(QUOTA_ACCOUNT_ID, 1L, SIZE_TYPES.get(i), null, 2L));
+            Mockito.when(reservationDao.getReservationsForAccount(QUOTA_ACCOUNT_ID, SIZE_TYPES.get(i), null)).thenReturn(reservations);
+        }
+        Assert.assertNull(quotaRefusal(owner, offeringTagged(null)));
+
+        ReservationVO ofADestroyedInstance = new ReservationVO(QUOTA_ACCOUNT_ID, 1L, Resource.ResourceType.cpu, null, -4L);
+        ofADestroyedInstance.setResourceId(99L);
+        Mockito.when(reservationDao.getReservationsForAccount(QUOTA_ACCOUNT_ID, Resource.ResourceType.cpu, null)).thenReturn(List.of(ofADestroyedInstance));
+        Assert.assertEquals("its count is given back still", 12L, resourceLimitManager.recalculateAccountResourceCount(QUOTA_ACCOUNT_ID, Resource.ResourceType.cpu, null));
     }
 }

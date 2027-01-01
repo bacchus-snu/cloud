@@ -91,6 +91,12 @@ public interface UserVmDao extends GenericDao<UserVmVO, Long> {
 
     void saveDetails(UserVmVO vm, List<String> hiddenDetails);
 
+    /**
+     * Saves the details of an Instance that is being created, those that size it included; {@link #saveDetails(UserVmVO)} leaves these as
+     * they are.
+     */
+    void saveDetailsOfNewInstance(UserVmVO vm, List<String> hiddenDetails);
+
     List<Long> listPodIdsHavingVmsforAccount(long zoneId, long accountId);
 
     public Long countAllocatedVMsForAccount(long accountId, boolean runningVMsonly);

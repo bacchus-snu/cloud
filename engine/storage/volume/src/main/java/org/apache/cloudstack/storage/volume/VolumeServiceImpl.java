@@ -437,7 +437,7 @@ public class VolumeServiceImpl implements VolumeService {
                 if (logger.isDebugEnabled()) {
                     logger.debug("Marking volume that was never created as destroyed: {}", vol);
                 }
-                VMTemplateVO template = templateDao.findById(vol.getTemplateId());
+                VMTemplateVO template = vol.getTemplateId() == null ? null : templateDao.findByIdIncludingRemoved(vol.getTemplateId());
                 if (template != null && !template.isDeployAsIs()) {
                     snapshotMgr.deletePoliciesForVolume(vol.getId());
                     volDao.remove(vol.getId());

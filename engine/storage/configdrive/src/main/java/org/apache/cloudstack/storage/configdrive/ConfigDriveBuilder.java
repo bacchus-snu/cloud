@@ -20,6 +20,7 @@ package org.apache.cloudstack.storage.configdrive;
 import static com.cloud.network.NetworkModel.CONFIGDATA_CONTENT;
 import static com.cloud.network.NetworkModel.CONFIGDATA_DIR;
 import static com.cloud.network.NetworkModel.CONFIGDATA_FILE;
+import static com.cloud.network.NetworkModel.METRICS_TOKEN_FILE;
 import static com.cloud.network.NetworkModel.PASSWORD_FILE;
 import static com.cloud.network.NetworkModel.USERDATA_FILE;
 import static org.apache.cloudstack.storage.configdrive.ConfigDriveUtils.mergeJsonArraysAndUpdateObject;
@@ -312,7 +313,7 @@ public class ConfigDriveBuilder {
             String dataType = item[CONFIGDATA_DIR];
             String fileName = item[CONFIGDATA_FILE];
             String content = item[CONFIGDATA_CONTENT];
-            LOGGER.debug(String.format("[createConfigDriveIsoForVM] dataType=%s, filename=%s, content=%s", dataType, fileName, (PASSWORD_FILE.equals(fileName) ? "********" : content)));
+            LOGGER.debug(String.format("[createConfigDriveIsoForVM] dataType=%s, filename=%s, content=%s", dataType, fileName, (StringUtils.equalsAny(fileName, PASSWORD_FILE, METRICS_TOKEN_FILE) ? "********" : content)));
 
             createFileInTempDirAnAppendOpenStackMetadataToJsonObject(tempDirName, metaData, dataType, fileName, content, customUserdataParams);
         }

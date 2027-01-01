@@ -438,20 +438,28 @@ public class UserVmDaoImpl extends GenericDaoBase<UserVmVO, Long> implements Use
 
     @Override
     public void saveDetails(UserVmVO vm, List<String> hiddenDetails) {
+        _detailsDao.saveDetails(detailsOf(vm, hiddenDetails));
+    }
+
+    @Override
+    public void saveDetailsOfNewInstance(UserVmVO vm, List<String> hiddenDetails) {
+        _detailsDao.saveDetailsOfNewInstance(detailsOf(vm, hiddenDetails));
+    }
+
+    private List<VMInstanceDetailVO> detailsOf(UserVmVO vm, List<String> hiddenDetails) {
         Map<String, String> detailsStr = vm.getDetails();
+        List<VMInstanceDetailVO> details = new ArrayList<VMInstanceDetailVO>();
         if (detailsStr == null) {
-            return;
+            return details;
         }
 
         final Map<String, Boolean> visibilityMap = _detailsDao.listDetailsVisibility(vm.getId());
 
-        List<VMInstanceDetailVO> details = new ArrayList<VMInstanceDetailVO>();
         for (Map.Entry<String, String> entry : detailsStr.entrySet()) {
             boolean display = !hiddenDetails.contains(entry.getKey()) && visibilityMap.getOrDefault(entry.getKey(), true);
             details.add(new VMInstanceDetailVO(vm.getId(), entry.getKey(), entry.getValue(), display));
         }
-
-        _detailsDao.saveDetails(details);
+        return details;
     }
 
     @Override

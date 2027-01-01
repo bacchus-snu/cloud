@@ -57,6 +57,8 @@ import org.apache.cloudstack.api.response.VirtualMachineResponse;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.extension.Extension;
 import org.apache.cloudstack.extension.ExtensionHelper;
+import org.apache.cloudstack.framework.config.ConfigKey;
+import org.apache.cloudstack.framework.config.impl.ConfigDepotImpl;
 import org.apache.cloudstack.storage.datastore.db.ObjectStoreDao;
 import org.apache.cloudstack.storage.datastore.db.ObjectStoreVO;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
@@ -110,12 +112,15 @@ import com.cloud.service.dao.ServiceOfferingDaoImpl;
 import com.cloud.storage.BucketVO;
 import com.cloud.storage.DiskOfferingVO;
 import com.cloud.storage.ScopeType;
+import com.cloud.storage.SnapshotVO;
 import com.cloud.storage.VMTemplateVO;
 import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.BucketDao;
+import com.cloud.storage.dao.DiskGpuImageDao;
 import com.cloud.storage.dao.DiskOfferingDao;
 import com.cloud.storage.dao.DiskOfferingDaoImpl;
+import com.cloud.storage.dao.SnapshotDao;
 import com.cloud.storage.dao.VMTemplateDao;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.user.Account;
@@ -904,12 +909,21 @@ public class QueryManagerImplTest {
         assertTrue(hostTags.contains(tag1));
     }
 
+    private final DiskGpuImageDao diskGpuImageDao = mock(DiskGpuImageDao.class);
+    private VolumeVO secondRoot;
+    private static final long GPU_TEMPLATE = 81L;
+    private static final long PLAIN_TEMPLATE = 82L;
+    private static final Long NO_ROOT_VOLUME = -1L;
+
     /** The conditions listServiceOfferings searches with for an Instance whose offering is strictly mapped to its disk offering. */
     private SearchCriteria<ServiceOfferingVO> offeringSearchForInstance(VirtualMachine.State state) {
+        return offeringSearchForInstance(state, null);
+    }
+
+    private ListServiceOfferingsCmd listServiceOfferingsCmd() {
         account.setType(Account.Type.ADMIN);
         ListServiceOfferingsCmd cmd = mock(ListServiceOfferingsCmd.class, invocation ->
                 invocation.getMethod().getReturnType() == Long.class ? null : Mockito.RETURNS_DEFAULTS.answer(invocation));
-        when(cmd.getVirtualMachineId()).thenReturn(7L);
         Mockito.doReturn(null).when(cmd).getIsSystem();
         Mockito.doReturn(null).when(cmd).getCpuNumber();
         Mockito.doReturn(null).when(cmd).getMemory();
@@ -918,8 +932,17 @@ public class QueryManagerImplTest {
         Mockito.doReturn(null).when(cmd).getGpuEnabled();
         when(accountManager.finalizeOwner(any(), any(), any(), any())).thenReturn(account);
         when(accountManager.isRootAdmin(ACCOUNT_ID)).thenReturn(true);
+        Mockito.lenient().when(diskGpuImageDao.ofTemplate(GPU_TEMPLATE)).thenReturn("image-1");
+        ReflectionTestUtils.setField(queryManager, "diskGpuImageDao", diskGpuImageDao);
+        return cmd;
+    }
+
+    private SearchCriteria<ServiceOfferingVO> offeringSearchForInstance(VirtualMachine.State state, Long rootTemplateId) {
+        ListServiceOfferingsCmd cmd = listServiceOfferingsCmd();
+        when(cmd.getVirtualMachineId()).thenReturn(7L);
 
         VMInstanceVO instance = mock(VMInstanceVO.class);
+        Mockito.lenient().when(instance.getTemplateId()).thenReturn(GPU_TEMPLATE);
         when(instance.getType()).thenReturn(VirtualMachine.Type.User);
         when(instance.getState()).thenReturn(state);
         when(vmInstanceDao.findById(7L)).thenReturn(instance);
@@ -934,21 +957,24 @@ public class QueryManagerImplTest {
         DiskOfferingDao diskOfferingDao = mock(DiskOfferingDao.class);
         when(diskOfferingDao.createSearchBuilder()).thenReturn(new DiskOfferingDaoImpl() { }.createSearchBuilder());
         when(diskOfferingDao.findByIdIncludingRemoved(30L)).thenReturn(mock(DiskOfferingVO.class));
-        when(templateDao.findByIdIncludingRemoved(Mockito.anyLong())).thenReturn(null);
         // the root has its own disk offering, an encrypted one, unlike that of the service offering
         VolumeVO root = mock(VolumeVO.class);
         Mockito.lenient().when(root.getDiskOfferingId()).thenReturn(31L);
+        Mockito.lenient().when(root.getTemplateId()).thenReturn(rootTemplateId);
+        Mockito.lenient().when(root.getId()).thenReturn(10L);
+        Mockito.lenient().when(diskGpuImageDao.ofVolume(10L)).thenReturn(Long.valueOf(GPU_TEMPLATE).equals(rootTemplateId) ? "image-1" : null);
+        List<VolumeVO> roots = NO_ROOT_VOLUME.equals(rootTemplateId) ? List.of() : secondRoot == null ? List.of(root) : List.of(root, secondRoot);
         DiskOfferingVO rootDiskOffering = mock(DiskOfferingVO.class);
         Mockito.lenient().when(rootDiskOffering.getEncrypt()).thenReturn(true);
         Mockito.lenient().when(diskOfferingDao.findByIdIncludingRemoved(31L)).thenReturn(rootDiskOffering);
         VolumeDao volumeDao = mock(VolumeDao.class);
-        Mockito.lenient().when(volumeDao.findByInstanceAndType(7L, Volume.Type.ROOT)).thenReturn(List.of(root));
+        Mockito.lenient().when(volumeDao.findByInstanceAndType(7L, Volume.Type.ROOT)).thenReturn(roots);
         ReflectionTestUtils.setField(queryManager, "volumeDao", volumeDao);
         ReflectionTestUtils.setField(queryManager, "_srvOfferingDao", offeringDao);
         ReflectionTestUtils.setField(queryManager, "_diskOfferingDao", diskOfferingDao);
         ReflectionTestUtils.setField(queryManager, "virtualMachineManager", mock(VirtualMachineManager.class));
 
-        ReflectionTestUtils.invokeMethod(queryManager, "searchForServiceOfferingIdsAndCount", cmd);
+        searchOfferings(cmd);
         ArgumentCaptor<SearchCriteria<ServiceOfferingVO>> search = ArgumentCaptor.forClass(SearchCriteria.class);
         verify(offeringDao).searchAndCount(search.capture(), any());
         return search.getValue();
@@ -976,5 +1002,126 @@ public class QueryManagerImplTest {
         String where = offeringSearchForInstance(VirtualMachine.State.Running).getWhereClause().replaceAll("\\s+", " ");
         assertTrue(where, where.contains("service_offering.disk_offering_id = ? AND service_offering.disk_offering_strictness = ?"));
         Assert.assertFalse(where, where.contains("compute_only"));
+    }
+
+    private String imageHostTags = "image-1=gpu-b,gpu-a;image-2=gpu-d";
+
+    private void searchOfferings(ListServiceOfferingsCmd cmd) {
+        ConfigDepotImpl depot = mock(ConfigDepotImpl.class);
+        Mockito.lenient().when(depot.getConfigStringValue("gpu.image.host.tags", ConfigKey.Scope.Global, null)).thenReturn(imageHostTags);
+        ConfigKey.init(depot);
+        try {
+            ReflectionTestUtils.invokeMethod(queryManager, "searchForServiceOfferingIdsAndCount", cmd);
+        } finally {
+            ConfigKey.init(null);
+        }
+    }
+
+    private SearchCriteria<ServiceOfferingVO> offeringSearch(ListServiceOfferingsCmd cmd) {
+        ServiceOfferingDao offeringDao = mock(ServiceOfferingDao.class);
+        when(offeringDao.createSearchBuilder()).thenReturn(new ServiceOfferingDaoImpl().createSearchBuilder());
+        Mockito.lenient().when(offeringDao.searchAndCount(any(), any())).thenReturn(new Pair<>(List.of(), 0));
+        ReflectionTestUtils.setField(queryManager, "_srvOfferingDao", offeringDao);
+        searchOfferings(cmd);
+        ArgumentCaptor<SearchCriteria<ServiceOfferingVO>> search = ArgumentCaptor.forClass(SearchCriteria.class);
+        verify(offeringDao).searchAndCount(search.capture(), any());
+        return search.getValue();
+    }
+
+    private void assertListsForGpuImage(SearchCriteria<ServiceOfferingVO> search) {
+        String where = search.getWhereClause().replaceAll("\\s+", " ");
+        assertTrue(where, where.matches(".*\\( ?service_offering.vgpu_profile_id IS NULL OR FIND_IN_SET.* OR FIND_IN_SET.*"));
+        List<Object> values = search.getValues().stream().map(Pair::second).collect(Collectors.toList());
+        assertTrue(values.toString(), values.containsAll(List.of("gpu-b", "gpu-a")));
+    }
+
+    private void assertListsForPlainImage(SearchCriteria<ServiceOfferingVO> search) {
+        String where = search.getWhereClause().replaceAll("\\s+", " ");
+        assertTrue(where, where.contains("service_offering.vgpu_profile_id IS NULL"));
+        Assert.assertFalse(where, where.contains("FIND_IN_SET"));
+    }
+
+    private VolumeVO volumeOfImage(String image) {
+        VolumeVO volume = mock(VolumeVO.class);
+        Mockito.lenient().when(volume.getId()).thenReturn(9L);
+        VolumeDao volumeDao = mock(VolumeDao.class);
+        Mockito.lenient().when(volumeDao.findById(9L)).thenReturn(volume);
+        ReflectionTestUtils.setField(queryManager, "volumeDao", volumeDao);
+        Mockito.lenient().when(diskGpuImageDao.ofVolume(9L)).thenReturn(image);
+        return volume;
+    }
+
+    private SnapshotVO snapshotOfImage(String image) {
+        SnapshotVO snapshot = mock(SnapshotVO.class);
+        Mockito.lenient().when(snapshot.getId()).thenReturn(8L);
+        Mockito.lenient().when(diskGpuImageDao.ofSnapshot(8L)).thenReturn(image);
+        SnapshotDao snapshotDao = mock(SnapshotDao.class);
+        Mockito.lenient().when(snapshotDao.findById(8L)).thenReturn(snapshot);
+        ReflectionTestUtils.setField(queryManager, "snapshotDao", snapshotDao);
+        return snapshot;
+    }
+
+    @Test
+    public void testOfferingsForATemplateMadeForGpusIncludeThoseWithoutOne() {
+        ListServiceOfferingsCmd cmd = listServiceOfferingsCmd();
+        when(cmd.getTemplateId()).thenReturn(GPU_TEMPLATE);
+        VMTemplateVO template = mock(VMTemplateVO.class);
+        Mockito.lenient().when(template.getId()).thenReturn(GPU_TEMPLATE);
+        when(templateDao.findByIdIncludingRemoved(GPU_TEMPLATE)).thenReturn(template);
+        assertListsForGpuImage(offeringSearch(cmd));
+    }
+
+    @Test
+    public void testOfferingsForAVolumeFollowItsImage() {
+        ListServiceOfferingsCmd cmd = listServiceOfferingsCmd();
+        Mockito.lenient().when(cmd.getVolumeId()).thenReturn(9L);
+        VolumeVO volume = volumeOfImage("image-1");
+        assertListsForGpuImage(offeringSearch(cmd));
+        verify(accountManager).checkAccess(account, null, true, volume);
+
+        volumeOfImage(null);
+        assertListsForPlainImage(offeringSearch(cmd));
+        volumeOfImage("image-3");
+        assertListsForPlainImage(offeringSearch(cmd));
+        volumeOfImage("image-1");
+        imageHostTags = "image-1=gpu-b,gpu-a;gpu-d";
+        assertListsForPlainImage(offeringSearch(cmd));
+    }
+
+    @Test
+    public void testOfferingsForASnapshotFollowItsImage() {
+        ListServiceOfferingsCmd cmd = listServiceOfferingsCmd();
+        Mockito.lenient().when(cmd.getSnapshotId()).thenReturn(8L);
+        SnapshotVO snapshot = snapshotOfImage("image-1");
+        assertListsForGpuImage(offeringSearch(cmd));
+        verify(accountManager).checkAccess(account, null, true, snapshot);
+
+        snapshotOfImage(null);
+        assertListsForPlainImage(offeringSearch(cmd));
+    }
+
+    @Test
+    public void testOfferingsForAVolumeOrSnapshotTheCallerMayNotUseAreRefused() {
+        ListServiceOfferingsCmd ofVolume = listServiceOfferingsCmd();
+        Mockito.lenient().when(ofVolume.getVolumeId()).thenReturn(9L);
+        ListServiceOfferingsCmd ofSnapshot = listServiceOfferingsCmd();
+        Mockito.lenient().when(ofSnapshot.getSnapshotId()).thenReturn(8L);
+        VolumeVO volume = volumeOfImage("image-1");
+        SnapshotVO snapshot = snapshotOfImage("image-1");
+        Mockito.lenient().doThrow(new PermissionDeniedException("another account's")).when(accountManager).checkAccess(account, null, true, volume);
+        Mockito.lenient().doThrow(new PermissionDeniedException("another account's")).when(accountManager).checkAccess(account, null, true, snapshot);
+
+        Assert.assertThrows(PermissionDeniedException.class, () -> offeringSearch(ofVolume));
+        Assert.assertThrows(PermissionDeniedException.class, () -> offeringSearch(ofSnapshot));
+    }
+
+    @Test
+    public void testOfferingsForAnInstanceFollowTheImageOfItsRootVolume() {
+        assertListsForGpuImage(offeringSearchForInstance(VirtualMachine.State.Stopped, GPU_TEMPLATE));
+        assertListsForPlainImage(offeringSearchForInstance(VirtualMachine.State.Stopped, PLAIN_TEMPLATE));
+        assertListsForPlainImage(offeringSearchForInstance(VirtualMachine.State.Stopped, NO_ROOT_VOLUME));
+        secondRoot = mock(VolumeVO.class);
+        when(secondRoot.getId()).thenReturn(11L);
+        assertListsForPlainImage(offeringSearchForInstance(VirtualMachine.State.Stopped, GPU_TEMPLATE));
     }
 }

@@ -49,6 +49,8 @@ import java.util.List;
 import java.util.Map;
 
 import org.apache.cloudstack.annotation.dao.AnnotationDao;
+import org.apache.cloudstack.api.command.admin.systemvm.ScaleSystemVMCmd;
+import org.apache.cloudstack.api.command.admin.systemvm.UpgradeSystemVMCmd;
 import org.apache.cloudstack.utils.identity.ManagementServerNode;
 import org.apache.cloudstack.affinity.dao.AffinityGroupVMMapDao;
 import org.apache.cloudstack.api.ApiConstants;
@@ -2762,5 +2764,18 @@ public class ManagementServerImplTest {
         } finally {
             ConfigKey.init(null);
         }
+    }
+
+    @Test
+    public void aSystemVmTakesOnlyDetailNamesTheDatabaseTellsApart() {
+        UserVmManager userVmManager = Mockito.mock(UserVmManager.class);
+        ReflectionTestUtils.setField((Object) spy, "_userVmMgr", userVmManager);
+        ScaleSystemVMCmd scale = Mockito.mock(ScaleSystemVMCmd.class);
+        Mockito.when(scale.getDetails()).thenReturn(Map.of("cpuNumb\u00e9r", "64"));
+        UpgradeSystemVMCmd upgrade = Mockito.mock(UpgradeSystemVMCmd.class);
+        Mockito.when(upgrade.getDetails()).thenReturn(Map.of("memory ", "64"));
+        Assert.assertThrows(InvalidParameterValueException.class, () -> spy.upgradeSystemVM(scale));
+        Assert.assertThrows(InvalidParameterValueException.class, () -> spy.upgradeSystemVM(upgrade));
+        Mockito.verifyNoInteractions(userVmManager);
     }
 }

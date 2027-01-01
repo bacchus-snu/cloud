@@ -189,6 +189,7 @@ import com.cloud.service.dao.ServiceOfferingDao;
 import com.cloud.service.dao.ServiceOfferingDetailsDao;
 import com.cloud.storage.Storage.ImageFormat;
 import com.cloud.storage.Storage.StoragePoolType;
+import com.cloud.storage.dao.DiskGpuImageDao;
 import com.cloud.storage.dao.DiskOfferingDao;
 import com.cloud.storage.dao.SnapshotDao;
 import com.cloud.storage.dao.StoragePoolTagsDao;
@@ -287,6 +288,8 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
     private VolumeDao _volsDao;
     @Inject
     private VolumeDetailsDao _volsDetailsDao;
+    @Inject
+    private DiskGpuImageDao diskGpuImageDao;
     @Inject
     private HostDao _hostDao;
     @Inject
@@ -3159,6 +3162,10 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
 
         _accountMgr.checkAccess(caller, null, true, volumeToAttach, vm);
 
+        if (deviceId != null && deviceId == 0) {
+            checkGpuImageOfRootToAttach(volumeToAttach, vm);
+        }
+
         StoragePoolVO volumeToAttachStoragePool = _storagePoolDao.findById(volumeToAttach.getPoolId());
         if (logger.isTraceEnabled() && volumeToAttachStoragePool != null) {
             logger.trace("volume to attach {} has a primary storage assigned to begin with {}",
@@ -5302,6 +5309,32 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         return sendCommand;
     }
 
+    /**
+     * A root volume is checked against the compute offering on the locked row of the Instance, which a change of the offering locks too.
+     */
+    protected void recordAttachedVolume(UserVmVO vm, VolumeVO volume, long deviceId) {
+        if (deviceId != 0) {
+            _volsDao.attachVolume(volume.getId(), vm.getId(), deviceId);
+            return;
+        }
+        Transaction.execute(new TransactionCallbackNoReturn() {
+            @Override
+            public void doInTransactionWithoutResult(TransactionStatus status) {
+                VMInstanceVO lockedInstance = _vmInstanceDao.lockRow(vm.getId(), true);
+                if (lockedInstance == null) {
+                    throw new CloudRuntimeException(String.format("Instance %s no longer exists", vm.getUuid()));
+                }
+                checkGpuImageOfRootToAttach(volume, lockedInstance);
+                _volsDao.attachVolume(volume.getId(), vm.getId(), deviceId);
+            }
+        });
+    }
+
+    private void checkGpuImageOfRootToAttach(Volume volume, VirtualMachine vm) {
+        _userVmMgr.checkGpuImage(diskGpuImageDao.ofVolume(volume.getId()), String.format("Volume %s", volume.getName()),
+                _serviceOfferingDao.findByIdIncludingRemoved(vm.getId(), vm.getServiceOfferingId()));
+    }
+
     private VolumeVO sendAttachVolumeCommand(UserVmVO vm, VolumeVO volumeToAttach, Long deviceId) {
         String errorMsg = "Failed to attach volume " + volumeToAttach.getName() + " to VM " + vm.getHostName();
         boolean sendCommand = vm.getState() == State.Running;
@@ -5443,7 +5476,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
                 if (sendCommand) {
                     DiskTO disk = answer.getDisk();
 
-                    _volsDao.attachVolume(volumeToAttach.getId(), vm.getId(), disk.getDiskSeq());
+                    recordAttachedVolume(vm, volumeToAttach, disk.getDiskSeq());
 
                     volumeToAttach = _volsDao.findById(volumeToAttach.getId());
 
@@ -5467,7 +5500,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
                 } else {
                     deviceId = getDeviceId(vm, deviceId);
 
-                    _volsDao.attachVolume(volumeToAttach.getId(), vm.getId(), deviceId);
+                    recordAttachedVolume(vm, volumeToAttach, deviceId);
 
                     volumeToAttach = _volsDao.findById(volumeToAttach.getId());
 

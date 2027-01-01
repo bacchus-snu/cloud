@@ -26,12 +26,12 @@ public class HostCoreAssignmentDaoImplTest {
     public void releaseAndSweepDecideByTheSharedStatesInOneStatement() {
         assertEquals("DELETE a FROM `cloud`.`host_core_assignment` a JOIN `cloud`.`vm_instance` v ON v.id = a.vm_id "
                 + "WHERE a.vm_id = ? AND (v.removed IS NOT NULL OR (v.state IN ('Destroyed', 'Error', 'Expunging', 'Stopped') "
-                + "AND NOT EXISTS (SELECT 1 FROM `cloud`.`vm_instance_details` r WHERE r.vm_id = v.id AND r.name = 'restartinprogress')))",
+                + "AND NOT EXISTS (SELECT 1 FROM `cloud`.`vm_instance_details` r WHERE r.vm_id = v.id AND r.name = 'restartinprogress' AND LOWER(r.name) = CAST('restartinprogress' AS BINARY))))",
                 HostCoreAssignmentDaoImpl.RELEASE_SQL);
         assertEquals("DELETE a FROM `cloud`.`host_core_assignment` a JOIN `cloud`.`vm_instance` v ON v.id = a.vm_id "
                 + "WHERE a.host_id = ? AND (v.removed IS NOT NULL OR ((v.host_id IS NULL OR v.host_id <> a.host_id "
                 + "OR v.state IN ('Destroyed', 'Error', 'Expunging', 'Stopped')) "
-                + "AND NOT EXISTS (SELECT 1 FROM `cloud`.`vm_instance_details` r WHERE r.vm_id = v.id AND r.name = 'restartinprogress')))",
+                + "AND NOT EXISTS (SELECT 1 FROM `cloud`.`vm_instance_details` r WHERE r.vm_id = v.id AND r.name = 'restartinprogress' AND LOWER(r.name) = CAST('restartinprogress' AS BINARY))))",
                 HostCoreAssignmentDaoImpl.REMOVE_STALE_SQL);
     }
 }

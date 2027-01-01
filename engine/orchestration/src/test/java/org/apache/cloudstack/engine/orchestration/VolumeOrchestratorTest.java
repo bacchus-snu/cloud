@@ -19,6 +19,8 @@ package org.apache.cloudstack.engine.orchestration;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import com.cloud.storage.VMTemplateStoragePoolVO;
+import com.cloud.storage.dao.VMTemplatePoolDao;
 import com.cloud.vm.VirtualMachineProfile;
 import com.cloud.storage.StoragePool;
 import java.util.Map;
@@ -54,8 +56,11 @@ import com.cloud.storage.VMTemplateVO;
 import com.cloud.storage.dao.DiskOfferingDao;
 import com.cloud.storage.dao.VMTemplateDao;
 import com.cloud.user.AccountManager;
+import org.apache.cloudstack.engine.subsystem.api.storage.ObjectInDataStoreStateMachine;
 import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotDataFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotInfo;
+import org.apache.cloudstack.engine.subsystem.api.storage.TemplateDataFactory;
+import org.apache.cloudstack.engine.subsystem.api.storage.TemplateInfo;
 import org.apache.cloudstack.resourcedetail.DiskOfferingDetailVO;
 import org.apache.cloudstack.resourcedetail.dao.DiskOfferingDetailsDao;
 import com.cloud.template.VirtualMachineTemplate;
@@ -1475,5 +1480,104 @@ public class VolumeOrchestratorTest {
         Mockito.verify(details, Mockito.never()).saveDetails(Mockito.anyList());
         Mockito.verify(details, Mockito.never()).removeDetails(Mockito.anyLong());
         Mockito.verify(details, Mockito.never()).removeDetail(ROOT_ID, Volume.SNAPSHOT_TO_CREATE_FROM);
+    }
+
+    private static final long VOLUME_TEMPLATE = 31L;
+    private static final long INSTANCE_TEMPLATE = 32L;
+
+    /** Attaches a volume that is on no primary storage yet to an Instance of another template. */
+    private VolumeInfo createdForAnInstanceOfAnotherTemplate(Long templateId, Volume.State state) throws Exception {
+        VolumeInfo volume = Mockito.mock(VolumeInfo.class);
+        Mockito.lenient().when(volume.getId()).thenReturn(ROOT_ID);
+        Mockito.lenient().when(volume.getTemplateId()).thenReturn(templateId);
+        Mockito.lenient().when(volume.getState()).thenReturn(state);
+        Mockito.lenient().when(volume.getVolumeType()).thenReturn(Volume.Type.DATADISK);
+        Mockito.lenient().when(volume.getDiskOfferingId()).thenReturn(4L);
+        Mockito.lenient().when(volume.getSize()).thenReturn(SOURCE_SIZE);
+        Mockito.lenient().when(volume.getFormat()).thenReturn(Storage.ImageFormat.QCOW2);
+        VirtualMachine vm = Mockito.mock(VirtualMachine.class);
+        Mockito.lenient().when(vm.getTemplateId()).thenReturn(INSTANCE_TEMPLATE);
+        Mockito.lenient().when(vm.getHostId()).thenReturn(8L);
+        VirtualMachineTemplate ofInstance = Mockito.mock(VirtualMachineTemplate.class);
+        Mockito.lenient().when(ofInstance.getId()).thenReturn(INSTANCE_TEMPLATE);
+        Mockito.lenient().when(ofInstance.getFormat()).thenReturn(Storage.ImageFormat.QCOW2);
+        Mockito.lenient().when(entityMgr.findById(VirtualMachineTemplate.class, INSTANCE_TEMPLATE)).thenReturn(ofInstance);
+        VMTemplateVO ofVolume = Mockito.mock(VMTemplateVO.class);
+        Mockito.lenient().when(ofVolume.getId()).thenReturn(VOLUME_TEMPLATE);
+        Mockito.lenient().when(ofVolume.getFormat()).thenReturn(Storage.ImageFormat.QCOW2);
+        VMTemplateDao templates = Mockito.mock(VMTemplateDao.class);
+        Mockito.lenient().when(templates.findByIdIncludingRemoved(VOLUME_TEMPLATE)).thenReturn(ofVolume);
+        ReflectionTestUtils.setField(volumeOrchestrator, "_templateDao", templates);
+        DiskOffering offering = Mockito.mock(DiskOffering.class);
+        Mockito.lenient().when(entityMgr.findById(DiskOffering.class, 4L)).thenReturn(offering);
+        StoragePool pool = Mockito.mock(StoragePool.class);
+        Mockito.lenient().when(pool.getId()).thenReturn(55L);
+        Mockito.lenient().when(pool.getPoolType()).thenReturn(Storage.StoragePoolType.Filesystem);
+        Mockito.lenient().doReturn(pool).when(volumeOrchestrator).findStoragePool(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
+        DataStore store = Mockito.mock(DataStore.class);
+        Mockito.lenient().when(store.getId()).thenReturn(55L);
+        DataStoreManager stores = Mockito.mock(DataStoreManager.class);
+        Mockito.lenient().when(stores.getDataStore(55L, DataStoreRole.Primary)).thenReturn(store);
+        ReflectionTestUtils.setField(volumeOrchestrator, "dataStoreMgr", stores);
+        ReflectionTestUtils.setField(volumeOrchestrator, "storageMgr", Mockito.mock(com.cloud.storage.StorageManager.class));
+        ReflectionTestUtils.setField(volumeOrchestrator, "tmplFactory", templatesOnStores);
+        ReflectionTestUtils.setField(volumeOrchestrator, "templatePoolDao", templatesOnPools);
+        ReflectionTestUtils.setField(volumeOrchestrator, "_volsDao", volumeDao);
+        TemplateInfo imageOfVolume = Mockito.mock(TemplateInfo.class, "the image of the volume's template");
+        TemplateInfo imageOfInstance = Mockito.mock(TemplateInfo.class, "the image of the Instance's template");
+        Mockito.lenient().when(templatesOnStores.getTemplate(VOLUME_TEMPLATE, DataStoreRole.Image)).thenReturn(templateOnImageStore ? imageOfVolume : null);
+        Mockito.lenient().when(templatesOnStores.getTemplate(VOLUME_TEMPLATE, store)).thenReturn(baseOnPool);
+        Mockito.lenient().when(templatesOnStores.getTemplate(INSTANCE_TEMPLATE, DataStoreRole.Image)).thenReturn(imageOfInstance);
+        Mockito.lenient().when(volumeService.updateHypervisorSnapshotReserveForVolume(Mockito.any(), Mockito.anyLong(), Mockito.any())).thenReturn(volume);
+        AsyncCallFuture<VolumeService.VolumeApiResult> created = new AsyncCallFuture<>();
+        created.complete(new VolumeService.VolumeApiResult(volume));
+        Mockito.lenient().when(volumeService.createVolumeFromTemplateAsync(Mockito.any(), Mockito.anyLong(), Mockito.any())).thenReturn(created);
+        Mockito.lenient().when(volumeService.createVolumeAsync(Mockito.any(), Mockito.any())).thenReturn(created);
+        Mockito.lenient().when(volumeDao.findById(ROOT_ID)).thenReturn(Mockito.mock(VolumeVO.class));
+        volumeOrchestrator.createVolumeOnPrimaryStorage(vm, volume, Hypervisor.HypervisorType.KVM, null, 2L, 3L);
+        return volume;
+    }
+
+    private final TemplateDataFactory templatesOnStores = Mockito.mock(TemplateDataFactory.class);
+    private final VMTemplatePoolDao templatesOnPools = Mockito.mock(VMTemplatePoolDao.class);
+    private final TemplateInfo baseOnPool = Mockito.mock(TemplateInfo.class, "the base on the pool");
+    private boolean templateOnImageStore = true;
+
+    @Test
+    public void aVolumeOfATemplateIsCreatedFromItWhateverInstanceItIsAttachedTo() throws Exception {
+        VolumeInfo volume = createdForAnInstanceOfAnotherTemplate(VOLUME_TEMPLATE, Volume.State.Allocated);
+
+        ArgumentCaptor<TemplateInfo> image = ArgumentCaptor.forClass(TemplateInfo.class);
+        Mockito.verify(volumeService).createVolumeFromTemplateAsync(Mockito.eq(volume), Mockito.eq(55L), image.capture());
+        Assert.assertEquals("the image of the volume's template", image.getValue().toString());
+        Mockito.verify(templatesOnStores, Mockito.never()).getTemplate(INSTANCE_TEMPLATE, DataStoreRole.Image);
+    }
+
+    @Test
+    public void aVolumeOfARemovedTemplateIsCreatedFromTheBaseThePoolKeepsOfIt() throws Exception {
+        templateOnImageStore = false;
+        VMTemplateStoragePoolVO ref = Mockito.mock(VMTemplateStoragePoolVO.class);
+        Mockito.when(ref.getState()).thenReturn(ObjectInDataStoreStateMachine.State.Ready);
+        Mockito.when(templatesOnPools.findByPoolTemplate(55L, VOLUME_TEMPLATE, null)).thenReturn(ref);
+
+        VolumeInfo volume = createdForAnInstanceOfAnotherTemplate(VOLUME_TEMPLATE, Volume.State.Allocated);
+
+        Mockito.verify(volumeService).createVolumeFromTemplateAsync(volume, 55L, baseOnPool);
+    }
+
+    @Test
+    public void aVolumeOfARemovedTemplateWithoutABaseOnThePoolIsNotCreated() {
+        templateOnImageStore = false;
+        CloudRuntimeException e = Assert.assertThrows(CloudRuntimeException.class, () -> createdForAnInstanceOfAnotherTemplate(VOLUME_TEMPLATE, Volume.State.Allocated));
+        Assert.assertTrue(e.getMessage(), e.getMessage().contains("has been removed"));
+        Mockito.verify(volumeService, Mockito.never()).createVolumeFromTemplateAsync(Mockito.any(), Mockito.anyLong(), Mockito.any());
+    }
+
+    @Test
+    public void aVolumeWithoutATemplateIsCreatedEmpty() throws Exception {
+        createdForAnInstanceOfAnotherTemplate(null, Volume.State.Allocated);
+
+        Mockito.verify(volumeService).createVolumeAsync(Mockito.any(), Mockito.any());
+        Mockito.verify(volumeService, Mockito.never()).createVolumeFromTemplateAsync(Mockito.any(), Mockito.anyLong(), Mockito.any());
     }
 }

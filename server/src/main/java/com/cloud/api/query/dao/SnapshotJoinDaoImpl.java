@@ -32,9 +32,11 @@ import com.cloud.api.query.vo.SnapshotJoinVO;
 import com.cloud.storage.GuestOS;
 import com.cloud.storage.Snapshot;
 import com.cloud.storage.VMTemplateStorageResourceAssoc;
+import com.cloud.storage.VMTemplateVO;
 import com.cloud.storage.Volume.Type;
 import com.cloud.storage.VolumeVO;
 import com.cloud.storage.snapshot.SnapshotManager;
+import com.cloud.storage.dao.VMTemplateDao;
 import com.cloud.user.Account;
 import com.cloud.user.AccountService;
 import com.cloud.utils.db.Filter;
@@ -64,6 +66,8 @@ public class SnapshotJoinDaoImpl extends GenericDaoBaseWithTagInformation<Snapsh
     ConfigurationDao configDao;
     @Inject
     SnapshotDataFactory snapshotDataFactory;
+    @Inject
+    VMTemplateDao templateDao;
 
     private final SearchBuilder<SnapshotJoinVO> snapshotStorePairSearch;
 
@@ -159,6 +163,12 @@ public class SnapshotJoinDaoImpl extends GenericDaoBaseWithTagInformation<Snapsh
             snapshotResponse.setVolumeState(snapshot.getVolumeState().name());
             snapshotResponse.setVirtualSize(snapshot.getVolumeSize());
             VolumeVO volume = ApiDBUtils.findVolumeById(snapshot.getVolumeId());
+            VMTemplateVO template = volume == null || volume.getTemplateId() == null ? null : templateDao.findByIdIncludingRemoved(volume.getTemplateId());
+            if (template != null) {
+                snapshotResponse.setTemplateId(template.getUuid());
+                snapshotResponse.setTemplateName(template.getName());
+                snapshotResponse.setTemplateDisplayText(template.getDisplayText());
+            }
             if (volume != null && volume.getVolumeType() == Type.ROOT && volume.getInstanceId() != null) {
                 VMInstanceVO vm = ApiDBUtils.findVMInstanceById(volume.getInstanceId());
                 if (vm != null) {

@@ -36,15 +36,18 @@ import java.util.Map;
 import java.util.Set;
 
 import com.cloud.network.Network;
+import com.cloud.network.NetworkModel;
 import com.cloud.vm.NicProfile;
 import com.google.gson.JsonParser;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.logging.log4j.Logger;
 import org.junit.Assert;
 import org.junit.BeforeClass;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
@@ -734,5 +737,46 @@ public class ConfigDriveBuilderTest {
                 + " {\"id\": \"eth1\", \"ip_address\": \"10.95.1.12\", \"link\": \"eth1\", \"netmask\": \"255.255.0.0\", \"network_id\": \"nic-2\", \"type\": \"ipv4\"}],"
                 + " \"services\": [{\"address\": \"10.94.0.1\", \"type\": \"dns\"}]}";
         Assert.assertEquals(JsonParser.parseString(expected).getAsJsonObject(), actual);
+    }
+
+    @Test
+    public void createJsonObjectWithVmDataWritesTheMetricsTokenAndDoesNotLogIt() throws IOException {
+        TemporaryFolder folder = new TemporaryFolder();
+        folder.create();
+        Logger logger = ConfigDriveBuilder.LOGGER;
+        ConfigDriveBuilder.LOGGER = mock(Logger.class);
+        try {
+            List<String[]> vmData = List.of(new String[] {NetworkModel.METATDATA_DIR, NetworkModel.METRICS_TOKEN_FILE, "the-token"},
+                    new String[] {NetworkModel.METATDATA_DIR, NetworkModel.VM_ID_FILE, "the-uuid"});
+
+            ConfigDriveBuilder.createJsonObjectWithVmData(vmData, folder.getRoot().getAbsolutePath(), null);
+
+            ArgumentCaptor<String> logged = ArgumentCaptor.forClass(String.class);
+            Mockito.verify(ConfigDriveBuilder.LOGGER, times(2)).debug(logged.capture());
+            Assert.assertEquals("[createConfigDriveIsoForVM] dataType=metadata, filename=metrics-token, content=********", logged.getAllValues().get(0));
+            Assert.assertTrue("the other entries", logged.getAllValues().get(1).endsWith("content=the-uuid"));
+            File written = new File(folder.getRoot().getAbsolutePath() + ConfigDrive.cloudStackConfigDriveName + "metadata/metrics-token.txt");
+            Assert.assertEquals("the-token", FileUtils.readFileToString(written, StandardCharsets.UTF_8));
+        } finally {
+            ConfigDriveBuilder.LOGGER = logger;
+            folder.delete();
+        }
+    }
+
+    @Test
+    public void ofTwoEntriesOfOneNameTheDriveHoldsTheLater() throws IOException {
+        TemporaryFolder folder = new TemporaryFolder();
+        folder.create();
+        try {
+            List<String[]> vmData = List.of(new String[] {NetworkModel.METATDATA_DIR, NetworkModel.METRICS_TOKEN_FILE, "a much longer value of the owner's user data details"},
+                    new String[] {NetworkModel.METATDATA_DIR, NetworkModel.METRICS_TOKEN_FILE, "the-token"});
+
+            ConfigDriveBuilder.createJsonObjectWithVmData(vmData, folder.getRoot().getAbsolutePath(), null);
+
+            File written = new File(folder.getRoot().getAbsolutePath() + ConfigDrive.cloudStackConfigDriveName + "metadata/metrics-token.txt");
+            Assert.assertEquals("the-token", FileUtils.readFileToString(written, StandardCharsets.UTF_8));
+        } finally {
+            folder.delete();
+        }
     }
 }

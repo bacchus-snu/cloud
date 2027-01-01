@@ -49,6 +49,7 @@
               <span v-if="item?.projectid">
                 | <project-outlined /> {{ item.project }}
             </span>
+              <image-gpu-line v-if="inputDecorator === 'templateid'" :image="item" />
             </a-radio>
           </a-radio-group>
         </a-list-item>
@@ -77,12 +78,14 @@
 <script>
 import OsLogo from '@/components/widgets/OsLogo'
 import ResourceIcon from '@/components/view/ResourceIcon'
+import ImageGpuLine from '@views/compute/wizard/ImageGpuLine'
 
 export default {
   name: 'TemplateIsoRadioGroup',
   components: {
     OsLogo,
-    ResourceIcon
+    ResourceIcon,
+    ImageGpuLine
   },
   props: {
     osList: {

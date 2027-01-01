@@ -68,6 +68,7 @@ import com.cloud.utils.db.Transaction;
 import com.cloud.utils.db.TransactionCallback;
 import com.cloud.vm.NicVO;
 import com.cloud.vm.UserVmVO;
+import com.cloud.vm.VMInstanceDetailVO;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VmDetailConstants;
 import com.cloud.vm.dao.NicDetailsDao;
@@ -174,7 +175,7 @@ public class ResourceMetaDataManagerImplTest {
         // removing every detail of an Instance is allowed: the whole removal leaves its lifecycle state
         Mockito.when(resourceManagerUtil.getResourceId("vm", ResourceObjectType.UserVm)).thenReturn(3L);
         Assert.assertTrue(resourceMetaDataManager.deleteResourceMetaData("vm", ResourceObjectType.UserVm, null));
-        Mockito.verify(vmInstanceDetailsDao).removeDetails(3L);
+        Mockito.verify(vmInstanceDetailsDao).removeDetailsButSize(3L);
     }
 
     @Test
@@ -230,7 +231,7 @@ public class ResourceMetaDataManagerImplTest {
                     null));
             transaction.verifyNoInteractions();
             Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetail(Mockito.anyLong(), Mockito.anyString());
-            Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetails(Mockito.anyLong());
+            Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetailsButSize(Mockito.anyLong());
 
             Mockito.when(accountManager.isRootAdmin(2L)).thenReturn(true);
             Assert.assertTrue(resourceMetaDataManager.addResourceMetaData("vm", ResourceObjectType.UserVm, new HashMap<>(Map.of(prefix, "admin")), false));
@@ -259,7 +260,7 @@ public class ResourceMetaDataManagerImplTest {
                     null));
             transaction.verifyNoInteractions();
             Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetail(Mockito.anyLong(), Mockito.anyString());
-            Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetails(Mockito.anyLong());
+            Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetailsButSize(Mockito.anyLong());
 
             Mockito.when(accountManager.isRootAdmin(2L)).thenReturn(true);
             Assert.assertTrue(resourceMetaDataManager.addResourceMetaData("vm", ResourceObjectType.UserVm,
@@ -442,7 +443,7 @@ public class ResourceMetaDataManagerImplTest {
             transaction.verifyNoInteractions();
         }
         Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetail(Mockito.anyLong(), Mockito.anyString());
-        Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetails(Mockito.anyLong());
+        Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetailsButSize(Mockito.anyLong());
     }
 
     @Test
@@ -462,7 +463,7 @@ public class ResourceMetaDataManagerImplTest {
         resource(UserVmVO.class, ResourceObjectType.UserVm, "leased-vm", 7L, true);
         Mockito.when(vmInstanceDetailsDao.listDetailsKeyPairs(7L)).thenReturn(Map.of(VmDetailConstants.INSTANCE_LEASE_EXPIRY_DATE, "2027-01-15 08:00:00"));
         Assert.assertTrue(resourceMetaDataManager.deleteResourceMetaData("leased-vm", ResourceObjectType.UserVm, null));
-        Mockito.verify(vmInstanceDetailsDao).removeDetails(7L);
+        Mockito.verify(vmInstanceDetailsDao).removeDetailsButSize(7L);
     }
 
     private static List<String> otherCasesOf(String name) {
@@ -486,7 +487,7 @@ public class ResourceMetaDataManagerImplTest {
         Mockito.when(resourceManagerUtil.getResourceId("vm", ResourceObjectType.UserVm)).thenReturn(3L);
         Mockito.when(vmInstanceDetailsDao.listDetailsKeyPairs(3L)).thenReturn(Map.of("LeaseExpiryDate", "x", "keyboard", "us"));
         Assert.assertTrue(resourceMetaDataManager.deleteResourceMetaData("vm", ResourceObjectType.UserVm, null));
-        Mockito.verify(vmInstanceDetailsDao).removeDetails(3L);
+        Mockito.verify(vmInstanceDetailsDao).removeDetailsButSize(3L);
     }
 
     @Test
@@ -506,5 +507,91 @@ public class ResourceMetaDataManagerImplTest {
         Mockito.verify(serviceOfferingDetailsDao, Mockito.never()).addDetail(Mockito.anyLong(), Mockito.anyString(), Mockito.anyString(), Mockito.anyBoolean());
         Mockito.verify(serviceOfferingDetailsDao, Mockito.never()).removeDetail(Mockito.anyLong(), Mockito.anyString());
         Mockito.verify(serviceOfferingDetailsDao, Mockito.never()).removeDetails(Mockito.anyLong());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void onlyARootAdminSetsOrRemovesTheDetailsThatSizeAnInstance() {
+        asCallerOtherThanARootAdmin();
+        resource(UserVmVO.class, ResourceObjectType.UserVm, "vm", 3L, true);
+        Mockito.when(vmInstanceDetailsDao.listDetailsKeyPairs(3L)).thenReturn(Map.of("cpuNumber", "4", "keyboard", "us"));
+        try (MockedStatic<Transaction> transaction = Mockito.mockStatic(Transaction.class)) {
+            transaction.when(() -> Transaction.execute(Mockito.any(TransactionCallback.class))).thenReturn(true);
+
+            for (String key : List.of("cpuNumber", "cpuSpeed", "memory", "CPUNUMBER", "Memory", "cpuSpeed ", "cpuN\u00famber")) {
+                InvalidParameterValueException e = Assert.assertThrows(key, InvalidParameterValueException.class,
+                        () -> resourceMetaDataManager.addResourceMetaData("vm", ResourceObjectType.UserVm, new HashMap<>(Map.of(key, "64")), false));
+                Assert.assertTrue(e.getMessage(), e.getMessage().contains("restricted setting"));
+                Assert.assertThrows(key, InvalidParameterValueException.class,
+                        () -> resourceMetaDataManager.deleteResourceMetaData("vm", ResourceObjectType.UserVm, key));
+            }
+            transaction.verifyNoInteractions();
+            Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetail(Mockito.anyLong(), Mockito.anyString());
+            Assert.assertTrue(resourceMetaDataManager.deleteResourceMetaData("vm", ResourceObjectType.UserVm, null));
+            Mockito.verify(vmInstanceDetailsDao).removeDetailsButSize(3L);
+            Assert.assertTrue(resourceMetaDataManager.deleteResourceMetaData("vm", ResourceObjectType.UserVm, "keyboard"));
+
+            Mockito.when(accountManager.isRootAdmin(2L)).thenReturn(true);
+            Assert.assertTrue(resourceMetaDataManager.addResourceMetaData("vm", ResourceObjectType.UserVm, new HashMap<>(Map.of("cpuNumber", "8")), false));
+            Assert.assertTrue(resourceMetaDataManager.deleteResourceMetaData("vm", ResourceObjectType.UserVm, "cpuNumber"));
+            Mockito.verify(vmInstanceDetailsDao).removeDetail(3L, "cpuNumber");
+            Assert.assertTrue(resourceMetaDataManager.deleteResourceMetaData("vm", ResourceObjectType.UserVm, null));
+            Mockito.verify(vmInstanceDetailsDao, Mockito.times(2)).removeDetailsButSize(3L);
+            Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetails(Mockito.anyLong());
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void aNameTheDatabaseTakesForAnotherIsNoDetailOfAnInstanceAndOnlyARootAdminRemovesOne() {
+        asCallerOtherThanARootAdmin();
+        resource(UserVmVO.class, ResourceObjectType.UserVm, "vm", 3L, true);
+        try (MockedStatic<Transaction> transaction = Mockito.mockStatic(Transaction.class)) {
+            transaction.when(() -> Transaction.execute(Mockito.any(TransactionCallback.class))).thenReturn(true);
+            List<String> names = List.of("k\u00e9yboard", "keyboard ", "ssh.name.pref\u00edx", "restartinprogress ", "cpuNumb\u00e9r");
+            for (boolean rootAdmin : new boolean[] {false, true}) {
+                Mockito.when(accountManager.isRootAdmin(2L)).thenReturn(rootAdmin);
+                for (String name : names) {
+                    Assert.assertThrows(name, InvalidParameterValueException.class,
+                            () -> resourceMetaDataManager.addResourceMetaData("vm", ResourceObjectType.UserVm, new HashMap<>(Map.of(name, "x")), true));
+                    if (!rootAdmin) {
+                        Assert.assertThrows(name, InvalidParameterValueException.class,
+                                () -> resourceMetaDataManager.deleteResourceMetaData("vm", ResourceObjectType.UserVm, name));
+                        Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetail(3L, name);
+                    } else {
+                        Assert.assertTrue(resourceMetaDataManager.deleteResourceMetaData("vm", ResourceObjectType.UserVm, name));
+                        Mockito.verify(vmInstanceDetailsDao).removeDetail(3L, name);
+                    }
+                }
+            }
+            transaction.verifyNoInteractions();
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void onlyARootAdminReplacesOrRemovesAHiddenDetailOfAnInstance() {
+        asCallerOtherThanARootAdmin();
+        resource(UserVmVO.class, ResourceObjectType.UserVm, "vm", 3L, true);
+        Mockito.when(vmInstanceDetailsDao.listDetails(3L)).thenReturn(List.of(new VMInstanceDetailVO(3L, "password", "secret", false),
+                new VMInstanceDetailVO(3L, "keyboard", "us", true)));
+        Mockito.when(vmInstanceDetailsDao.listDetailsKeyPairs(3L)).thenReturn(Map.of("password", "secret", "keyboard", "us"));
+        try (MockedStatic<Transaction> transaction = Mockito.mockStatic(Transaction.class)) {
+            transaction.when(() -> Transaction.execute(Mockito.any(TransactionCallback.class))).thenAnswer(i -> ((TransactionCallback<?>) i.getArgument(0)).doInTransaction(null));
+            for (String name : List.of("password", "PASSWORD")) {
+                Assert.assertThrows(name, InvalidParameterValueException.class,
+                        () -> resourceMetaDataManager.addResourceMetaData("vm", ResourceObjectType.UserVm, new HashMap<>(Map.of(name, "x")), true));
+                Assert.assertThrows(name, InvalidParameterValueException.class, () -> resourceMetaDataManager.deleteResourceMetaData("vm", ResourceObjectType.UserVm, name));
+            }
+            Assert.assertThrows(InvalidParameterValueException.class, () -> resourceMetaDataManager.deleteResourceMetaData("vm", ResourceObjectType.UserVm, null));
+            Mockito.verify(vmInstanceDetailsDao, Mockito.never()).addDetail(Mockito.anyLong(), Mockito.anyString(), Mockito.anyString(), Mockito.anyBoolean());
+            Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetail(Mockito.anyLong(), Mockito.anyString());
+            Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetailsButSize(Mockito.anyLong());
+
+            Assert.assertTrue(resourceMetaDataManager.addResourceMetaData("vm", ResourceObjectType.UserVm, new HashMap<>(Map.of("KeyBoard", "de")), true));
+            Mockito.verify(vmInstanceDetailsDao).addDetail(3L, "keyboard", "de", true);
+            Mockito.when(accountManager.isRootAdmin(2L)).thenReturn(true);
+            Assert.assertTrue(resourceMetaDataManager.deleteResourceMetaData("vm", ResourceObjectType.UserVm, "password"));
+        }
     }
 }

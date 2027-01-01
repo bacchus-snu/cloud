@@ -139,6 +139,7 @@ import com.cloud.storage.SnapshotVO;
 import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeStats;
 import com.cloud.storage.VolumeVO;
+import com.cloud.storage.dao.DiskGpuImageDao;
 import com.cloud.storage.dao.DiskOfferingDao;
 import com.cloud.storage.dao.StoragePoolHostDao;
 import com.cloud.storage.dao.VMTemplateDao;
@@ -208,6 +209,8 @@ public class PlacementServiceImplTest {
     private VMInstanceDao vmInstanceDao;
     @Mock
     private VolumeDao volumeDao;
+    @Mock
+    private DiskGpuImageDao diskGpuImageDao;
     @Mock
     private VMTemplateDao templateDao;
     @Mock
@@ -1797,5 +1800,94 @@ public class PlacementServiceImplTest {
         when(offering.getVgpuProfileId()).thenReturn(9L);
         assertThrows("the maxima are those of Instances without a vGPU profile", InvalidParameterValueException.class,
                 () -> service.capacityOf(ZONE, null, OFFERING, owner));
+    }
+
+    /** The image rule refuses the offering a disk of this image. */
+    private void offeringRefuses(String image) {
+        doThrow(new InvalidParameterValueException("the offering cannot run the image")).when(userVmManager).checkGpuImage(eq(image), any(), eq(offering));
+    }
+
+    private void assertRefusedForItsImage(PlacementRequest request) {
+        PlacementVerdict verdict = service.check(request);
+        assertEquals(PlacementVerdict.Verdict.none, verdict.getVerdict());
+        assertEquals("image", verdict.getReason());
+        assertNull(verdict.getToken());
+    }
+
+    @Test
+    public void anOfferingThatCannotRunTheImageOfANewInstanceIsRefused() {
+        VolumeVO detached = volume(201, Volume.Type.ROOT, HOST_A, 10);
+        detached.setInstanceId(null);
+        snapshotOfARoot(Snapshot.State.BackedUp, 20);
+        when(diskGpuImageDao.ofTemplate(TEMPLATE)).thenReturn("of-the-template");
+        when(diskGpuImageDao.ofVolume(201L)).thenReturn("of-the-volume");
+        when(diskGpuImageDao.ofSnapshot(SNAPSHOT)).thenReturn("of-the-snapshot");
+
+        offeringRefuses("of-the-template");
+        assertRefusedForItsImage(PlacementRequest.deploy(TEMPLATE, OFFERING, ZONE, ACCOUNT));
+        assertEquals(PlacementVerdict.Verdict.here, service.check(PlacementRequest.deployFromVolume(201L, OFFERING, ACCOUNT)).getVerdict());
+        offeringRefuses("of-the-volume");
+        assertRefusedForItsImage(PlacementRequest.deployFromVolume(201L, OFFERING, ACCOUNT));
+        assertEquals(PlacementVerdict.Verdict.anyhost, service.check(PlacementRequest.deployFromSnapshot(SNAPSHOT, OFFERING, ZONE, ACCOUNT)).getVerdict());
+        offeringRefuses("of-the-snapshot");
+        assertRefusedForItsImage(PlacementRequest.deployFromSnapshot(SNAPSHOT, OFFERING, ZONE, ACCOUNT));
+    }
+
+    @Test
+    public void anOfferingChangeIsJudgedByTheImageOfTheRootVolume() {
+        VolumeVO root = volume(101, Volume.Type.ROOT, HOST_A, 10);
+        when(volumeDao.findByInstanceAndType(VM, Volume.Type.ROOT)).thenReturn(Collections.singletonList(root));
+        offeringRefuses("image-2");
+        PlacementRequest change = PlacementRequest.start(VM, OFFERING, ACCOUNT);
+        assertEquals(PlacementVerdict.Verdict.here, service.check(change).getVerdict());
+
+        when(diskGpuImageDao.ofVolume(101L)).thenReturn("image-2");
+        assertRefusedForItsImage(change);
+        assertEquals("a start with the offering it has checks no image", PlacementVerdict.Verdict.here, start().getVerdict());
+    }
+
+    @Test
+    public void aVolumeToAttachIsADataDiskAndIsNotJudgedByItsImage() {
+        VolumeVO detached = volume(201, Volume.Type.DATADISK, HOST_A, 10);
+        detached.setInstanceId(null);
+        assertEquals("the Instance has no root volume", PlacementVerdict.Verdict.here, service.check(PlacementRequest.attach(VM, 201L, ACCOUNT)).getVerdict());
+        verify(userVmManager, never()).checkGpuImage(any(), any(), any());
+    }
+
+    @Test
+    public void anInstanceWithoutARootVolumeChangesOnlyToAnOfferingThatRunsADiskWithoutAnImage() {
+        when(diskGpuImageDao.ofTemplate(TEMPLATE)).thenReturn("image-1");
+        PlacementRequest change = PlacementRequest.start(VM, OFFERING, ACCOUNT);
+        service.check(change);
+        verify(userVmManager).checkGpuImage(isNull(), any(), eq(offering));
+
+        doThrow(new InvalidParameterValueException("no image")).when(userVmManager).checkGpuImage(isNull(), any(), eq(offering));
+        assertRefusedForItsImage(change);
+    }
+
+    @Test
+    public void aStartWithTheOfferingOfTheInstanceDoesNotLookForItsImage() {
+        volume(101, Volume.Type.ROOT, HOST_A, 10);
+        assertEquals(PlacementVerdict.Verdict.here, start().getVerdict());
+        verify(volumeDao, never()).findByInstanceAndType(anyLong(), any());
+    }
+
+    @Test
+    public void anOfferingChangeIsRefusedForAnyRootVolumeItCannotRun() {
+        VolumeVO root = volume(101, Volume.Type.ROOT, HOST_A, 10);
+        VolumeVO other = mock(VolumeVO.class);
+        when(other.getId()).thenReturn(102L);
+        when(diskGpuImageDao.ofVolume(101L)).thenReturn("image-1");
+        when(diskGpuImageDao.ofVolume(102L)).thenReturn("image-2");
+        when(volumeDao.findByInstanceAndType(VM, Volume.Type.ROOT)).thenReturn(List.of(root, other));
+        offeringRefuses("image-2");
+        assertRefusedForItsImage(PlacementRequest.start(VM, OFFERING, ACCOUNT));
+    }
+
+    @Test
+    public void aCheckRefusesTheDetailNamesADeploymentRefuses() {
+        CheckPlacementCmd cmd = org.mockito.Mockito.mock(CheckPlacementCmd.class);
+        org.mockito.Mockito.when(cmd.getDetails()).thenReturn(java.util.Map.of("cpuNumb\u00e9r", "64"));
+        org.junit.Assert.assertThrows(com.cloud.exception.InvalidParameterValueException.class, () -> service.requestOf(cmd, null));
     }
 }

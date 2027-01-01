@@ -836,7 +836,7 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
             if (isNotCreatedFromTemplate) {
                 future = volService.createVolumeAsync(volumeInfo, store);
             } else {
-                TemplateInfo templ = tmplFactory.getTemplate(template.getId(), DataStoreRole.Image);
+                TemplateInfo templ = getTemplateToCreateVolumeFrom(template, store);
                 future = volService.createVolumeFromTemplateAsync(volumeInfo, store.getId(), templ);
             }
             try {
@@ -860,6 +860,22 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
             }
         }
         throw new CloudRuntimeException(String.format("Failed to create volume [%s] even after retrying to deploy the Template.", volumeToString));
+    }
+
+    /**
+     * A removed template is found on no image store, but a pool keeps its base while volumes there use it.
+     */
+    private TemplateInfo getTemplateToCreateVolumeFrom(VirtualMachineTemplate template, DataStore pool) {
+        TemplateInfo onImageStore = tmplFactory.getTemplate(template.getId(), DataStoreRole.Image);
+        if (onImageStore != null) {
+            return onImageStore;
+        }
+        VMTemplateStoragePoolVO base = templatePoolDao.findByPoolTemplate(pool.getId(), template.getId(), null);
+        if (base == null || base.getState() != ObjectInDataStoreStateMachine.State.Ready) {
+            throw new CloudRuntimeException(String.format("Template [%s] has been removed, and storage pool [%s] holds no copy of it to create the volume from.",
+                    getReflectOnlySelectedFields(template), pool.getName()));
+        }
+        return tmplFactory.getTemplate(template.getId(), pool);
     }
 
     private String getReflectOnlySelectedFields(Object obj) {
@@ -1403,7 +1419,9 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
             throws NoTransitionException {
         String volumeToString = getReflectOnlySelectedFields(volumeInfo.getVolume());
 
-        VirtualMachineTemplate rootDiskTmplt = _entityMgr.findById(VirtualMachineTemplate.class, vm.getTemplateId());
+        // a volume of a template is a copy of that template, whatever template the Instance it is created for is of
+        VirtualMachineTemplate rootDiskTmplt = volumeInfo.getTemplateId() != null ? _templateDao.findByIdIncludingRemoved(volumeInfo.getTemplateId())
+                : _entityMgr.findById(VirtualMachineTemplate.class, vm.getTemplateId());
         DataCenter dcVO = _entityMgr.findById(DataCenter.class, vm.getDataCenterId());
 
         if (storagePool != null) {

@@ -63,6 +63,7 @@ import com.cloud.utils.DomainHelper;
 import com.cloud.utils.Pair;
 import com.cloud.utils.db.EntityManager;
 import com.cloud.utils.db.SearchCriteria;
+import com.cloud.utils.db.TransactionLegacy;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.net.NetUtils;
 import com.cloud.vm.UserVmManager;
@@ -1678,5 +1679,35 @@ public class ConfigurationManagerImplTest {
             Assert.assertTrue(e.getMessage(), e.getMessage().contains(key));
         }
         Mockito.verify(serviceOfferingDetailsDao, Mockito.never()).addDetail(Mockito.anyLong(), Mockito.anyString(), Mockito.anyString(), Mockito.anyBoolean());
+    }
+
+    private List<String> errorsOfAFailedUpdate(String category, boolean valid) {
+        org.apache.logging.log4j.Logger logger = Mockito.mock(org.apache.logging.log4j.Logger.class);
+        Object previous = ReflectionTestUtils.getField(configurationManagerImplSpy, "logger");
+        ReflectionTestUtils.setField(configurationManagerImplSpy, "logger", logger);
+        Mockito.doReturn(valid ? null : "out of range").when(configurationManagerImplSpy).validateConfigurationValue(Mockito.any(), Mockito.any(), Mockito.any());
+        Mockito.doReturn(String.class).when(configurationManagerImplSpy).getConfigurationTypeWrapperClass("some.setting");
+        try (MockedStatic<TransactionLegacy> transaction = Mockito.mockStatic(TransactionLegacy.class)) {
+            transaction.when(TransactionLegacy::currentTxn).thenReturn(Mockito.mock(TransactionLegacy.class));
+            Assert.assertThrows(CloudRuntimeException.class,
+                    () -> configurationManagerImplSpy.updateConfiguration(1L, "some.setting", category, "plain-value", null, null));
+        } finally {
+            ReflectionTestUtils.setField(configurationManagerImplSpy, "logger", previous);
+        }
+        return Mockito.mockingDetails(logger).getInvocations().stream().filter(i -> "error".equals(i.getMethod().getName()))
+                .map(i -> Arrays.deepToString(i.getRawArguments())).collect(java.util.stream.Collectors.toList());
+    }
+
+    @Test
+    public void theValueOfAnEncryptedSettingIsNotLoggedWhenItsUpdateFails() {
+        for (boolean valid : new boolean[] {true, false}) {
+            for (String category : List.of("Secure", "Hidden")) {
+                List<String> errors = errorsOfAFailedUpdate(category, valid);
+                Assert.assertEquals(errors.toString(), 1, errors.size());
+                Assert.assertFalse(errors.toString(), errors.get(0).contains("plain-value"));
+                Assert.assertTrue(errors.toString(), errors.get(0).contains("some.setting"));
+            }
+            Assert.assertTrue(errorsOfAFailedUpdate("Advanced", valid).get(0).contains("plain-value"));
+        }
     }
 }

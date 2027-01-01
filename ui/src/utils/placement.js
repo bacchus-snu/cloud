@@ -134,7 +134,8 @@ const REASONS = {
   'volume snapshots on primary storage': 'message.placement.reason.volume.snapshots',
   'encrypted volume': 'message.placement.reason.encrypted.volume',
   'affinity groups': 'message.placement.reason.affinity.groups',
-  'suitable host': 'message.placement.reason.suitable.host'
+  'suitable host': 'message.placement.reason.suitable.host',
+  image: 'message.placement.reason.image'
 }
 
 const GPU_GROUP = 'gpu group '

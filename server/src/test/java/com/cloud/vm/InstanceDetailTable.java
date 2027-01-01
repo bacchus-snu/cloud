@@ -21,6 +21,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.lenient;
 
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -80,7 +81,18 @@ public class InstanceDetailTable {
         return deleted.size();
     }
 
-    /** Detail names and values compare regardless of case, as the database's collation of the columns compares them. */
+    private static String folded(String name) {
+        return Normalizer.normalize(name, Normalizer.Form.NFD).replaceAll("\\p{M}", "").stripTrailing();
+    }
+
+    public synchronized List<String> names(long vmId) {
+        return rows.stream().filter(row -> row.getResourceId() == vmId).map(VMInstanceDetailVO::getName).sorted().collect(Collectors.toList());
+    }
+
+    /**
+     * Detail names compare regardless of case, accents and trailing spaces, and values regardless of case, as the database's collation of
+     * the columns compares them.
+     */
     private static java.util.function.Predicate<VMInstanceDetailVO> matches(SearchCriteria<VMInstanceDetailVO> sc) {
         String where = sc.getWhereClause();
         Set<Object> vmIds = valuesOf(sc, "vm_id");
@@ -89,7 +101,7 @@ public class InstanceDetailTable {
         Set<Object> display = valuesOf(sc, "display");
         boolean namesExcluded = where.contains("name NOT IN");
         return row -> (vmIds.isEmpty() || vmIds.contains(row.getResourceId()))
-                && (names.isEmpty() || names.stream().anyMatch(name -> row.getName().equalsIgnoreCase(String.valueOf(name))) != namesExcluded)
+                && (names.isEmpty() || names.stream().anyMatch(name -> folded(row.getName()).equalsIgnoreCase(folded(String.valueOf(name)))) != namesExcluded)
                 && (values.isEmpty() || values.stream().anyMatch(value -> row.getValue().equalsIgnoreCase(String.valueOf(value))))
                 && (display.isEmpty() || display.stream().anyMatch(value -> Objects.equals(value, row.isDisplay())));
     }

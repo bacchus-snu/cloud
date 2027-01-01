@@ -173,6 +173,41 @@ describe('instance page for the minimal user role', () => {
     }
   })
 
+  it('the card never labels the image of a snapshot with its id, and names it as that of a volume', async () => {
+    const router = await vmRouter()
+    const cardFor = (resource) => common.createFactory(InfoCard, {
+      router, i18n, store: storeWith(apiMap(minimalUser.apis)), props: { resource, loading: false }, mocks: { $config: deployedConfig }
+    })
+    const volume = { id: 'v-1', name: 'ROOT-3', templateid: 't-uuid' }
+    // an item of listSnapshots
+    const snapshot = {
+      id: 's-1',
+      name: 'ROOT-3-snapshot-0',
+      account: 'student',
+      domainid: 'd-1',
+      volumeid: 'v-1',
+      volumename: 'ROOT-3',
+      volumetype: 'ROOT',
+      volumestate: 'Ready',
+      templateid: 't-uuid',
+      zoneid: 'z-1',
+      intervaltype: 'MANUAL',
+      state: 'BackedUp',
+      locationtype: 'SECONDARY'
+    }
+
+    const unnamed = cardFor(snapshot)
+    expect(unnamed.text()).not.toContain('label.templatename')
+    expect(unnamed.text()).not.toContain('t-uuid')
+    for (const resource of [snapshot, volume]) {
+      const named = cardFor({ ...resource, templatename: 'ubuntu', templatedisplaytext: 'Ubuntu 26.04 LTS' })
+      expect(named.text()).toContain('label.templatename')
+      expect(named.text()).toContain('Ubuntu 26.04 LTS')
+      expect(cardFor({ ...resource, templatename: 'ubuntu' }).text()).toContain('ubuntu')
+    }
+    expect(cardFor(volume).text()).toContain('t-uuid')
+  })
+
   it('the card shows the memory in GiB', async () => {
     const router = await vmRouter()
     const card = common.createFactory(InfoCard, {

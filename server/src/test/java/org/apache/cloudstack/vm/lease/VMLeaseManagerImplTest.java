@@ -1312,4 +1312,20 @@ public class VMLeaseManagerImplTest {
         f.setAccessible(true);
         f.set(configKey, value);
     }
+
+    @Test
+    public void aDetailWhoseNameOnlyResemblesTheMarkerKeepsNoInstanceRestarting() {
+        com.cloud.vm.InstanceDetailTable table = new com.cloud.vm.InstanceDetailTable();
+        table.put(VM_ID, "restartinprogr\u00e9ss", "job:1", false);
+        org.springframework.test.util.ReflectionTestUtils.setField(vmLeaseManager, "vmInstanceDetailsDao", table.detailsDao);
+        assertNull(table.detailsDao.findDetail(VM_ID, VmDetailConstants.RESTART_IN_PROGRESS));
+
+        String marker = vmLeaseManager.beginRestart(VM_ID);
+        assertEquals(marker, table.detailsDao.findDetail(VM_ID, VmDetailConstants.RESTART_IN_PROGRESS).getValue());
+        vmLeaseManager.endRestart(VM_ID, marker);
+
+        assertNull(table.detailsDao.findDetail(VM_ID, VmDetailConstants.RESTART_IN_PROGRESS));
+        assertEquals(List.of(), table.detailsDao.findDetails(VmDetailConstants.RESTART_IN_PROGRESS));
+        assertEquals(List.of("restartinprogr\u00e9ss"), table.names(VM_ID));
+    }
 }

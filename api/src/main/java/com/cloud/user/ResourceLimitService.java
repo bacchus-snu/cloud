@@ -198,10 +198,22 @@ public interface ResourceLimitService {
     boolean isStorageQuotaCombined(Account account);
 
     /**
+     * Recalculates the account's count of the type from its resources, and stores it. Like {@link #checkWithinQuota}, this is not to be called
+     * in a transaction.
+     *
+     * @param tag the resource limit tag of the count, or null for the untagged one
+     * @return the count
+     */
+    long recalculateAccountResourceCount(long accountId, ResourceType type, String tag);
+
+    /**
      * The one check behind every refusal to start, or renew the lease of, an Instance whose owner is over quota. Limits only
      * bound new allocations, and an Instance that is counted while stopped is not checked again when it starts, so a start
      * is refused while the owner's count already exceeds a limit, for example after the grant behind it expired.
      * It does nothing while {@link #ResourceRequestEnforceQuota} is false.
+     * <br>
+     * Each limited count is recalculated from the owner's Instances, and stored: between recalculations the stored one may differ from
+     * them. The recalculation reads what is committed and waits for the count's row, so this is not to be called in a transaction.
      *
      * @param owner the Instance's owner; its account limits are checked, not those of its domains
      * @param offering the Instance's service offering, whose resource limit host tags select the limits checked

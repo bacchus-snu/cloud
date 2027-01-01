@@ -16,10 +16,12 @@
 // under the License.
 package com.cloud.vm;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -29,6 +31,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.nullable;
@@ -101,12 +104,15 @@ import org.apache.cloudstack.backup.dao.BackupScheduleDao;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
 import org.apache.cloudstack.engine.orchestration.service.VolumeOrchestrationService;
+import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotInfo;
+import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotDataFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.Scope;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeDataFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeService;
 import org.apache.cloudstack.framework.config.ConfigKey;
+import org.apache.cloudstack.framework.config.ValidatedConfigKey;
 import org.apache.cloudstack.framework.config.impl.ConfigDepotImpl;
 import org.apache.cloudstack.framework.jobs.impl.AsyncJobVO;
 import org.apache.cloudstack.resourcelimit.Reserver;
@@ -135,6 +141,7 @@ import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import com.cloud.acl.DomainChecker;
 import com.cloud.alert.AlertManager;
 import com.cloud.api.ApiDBUtils;
 import com.cloud.api.query.dao.ServiceOfferingJoinDao;
@@ -202,7 +209,6 @@ import com.cloud.resource.ResourceManager;
 import com.cloud.resource.ResourceService;
 import com.cloud.resourcelimit.CheckedReservation;
 import com.cloud.server.ManagementService;
-import com.cloud.server.ResourceTag;
 import com.cloud.service.ServiceOfferingVO;
 import com.cloud.service.dao.ServiceOfferingDao;
 import com.cloud.service.dao.ServiceOfferingDetailsDao;
@@ -216,17 +222,19 @@ import com.cloud.storage.StoragePool;
 import com.cloud.storage.StorageService;
 import com.cloud.storage.Snapshot;
 import com.cloud.storage.VMTemplateVO;
+import com.cloud.storage.VMTemplateZoneVO;
 import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeApiService;
 import com.cloud.storage.VolumeApiServiceImpl;
 import com.cloud.storage.VolumeVO;
+import com.cloud.storage.dao.DiskGpuImageDao;
 import com.cloud.storage.dao.DiskOfferingDao;
 import com.cloud.storage.dao.GuestOSDao;
 import com.cloud.storage.dao.SnapshotDao;
 import com.cloud.storage.dao.SnapshotPolicyDao;
 import com.cloud.storage.dao.VMTemplateDao;
+import com.cloud.storage.dao.VMTemplateZoneDao;
 import com.cloud.storage.dao.VolumeDao;
-import com.cloud.tags.ResourceTagVO;
 import com.cloud.tags.dao.ResourceTagDao;
 import com.cloud.template.VirtualMachineTemplate;
 import com.cloud.user.Account;
@@ -321,6 +329,8 @@ public class UserVmManagerImplTest {
 
     @Mock
     private ResourceTagDao resourceTagDao;
+    @Mock
+    private DiskGpuImageDao diskGpuImageDao;
 
     @Mock
     private AccountService accountService;
@@ -585,7 +595,7 @@ public class UserVmManagerImplTest {
             f.setAccessible(true);
             String stringVal = String.valueOf(o);
             if (!revert) {
-                originalConfigValues.put(configKey, f.get(configKey));
+                originalConfigValues.putIfAbsent(configKey, f.get(configKey));
             }
             f.set(configKey, stringVal);
         } catch (IllegalAccessException | NoSuchFieldException  e) {
@@ -606,7 +616,7 @@ public class UserVmManagerImplTest {
         Mockito.when(callerAccount.getType()).thenReturn(Account.Type.ADMIN);
         CallContext.register(callerUser, callerAccount);
         // offering mocks have a vGPU profile (0L); the tests of GPU images call the check itself
-        lenient().doNothing().when(userVmManagerImpl).checkGpuImage(any(), any(), anyBoolean());
+        lenient().doNothing().when(userVmManagerImpl).checkGpuImage(any(), any(), any());
 
         customParameters.put(VmDetailConstants.ROOT_DISK_SIZE, "123");
         customParameters.put(VmDetailConstants.MEMORY, "2048");
@@ -1044,6 +1054,7 @@ public class UserVmManagerImplTest {
         VirtualMachineTemplate template = Mockito.mock(VirtualMachineTemplate.class);
         when(template.getUserDataId()).thenReturn(2L);
         when(template.getUserDataOverridePolicy()).thenReturn(UserData.UserDataOverridePolicy.DENYOVERRIDE);
+        when(templateDao.findById(0L)).thenReturn(mock(VMTemplateVO.class));
 
         userVmManagerImpl.finalizeUserData(null, userDataId, template);
     }
@@ -1056,6 +1067,7 @@ public class UserVmManagerImplTest {
         VirtualMachineTemplate template = Mockito.mock(VirtualMachineTemplate.class);
         when(template.getUserDataId()).thenReturn(2L);
         when(template.getUserDataOverridePolicy()).thenReturn(UserData.UserDataOverridePolicy.ALLOWOVERRIDE);
+        when(templateDao.findById(0L)).thenReturn(mock(VMTemplateVO.class));
 
         UserDataVO apiUserDataVO = Mockito.mock(UserDataVO.class);
         doReturn(apiUserDataVO).when(userDataDao).findById(userDataId);
@@ -2017,7 +2029,7 @@ public class UserVmManagerImplTest {
         when(userVmVoMock.getTemplateId()).thenReturn(currentTemplateId);
 
         VMTemplateVO currentTemplate = Mockito.mock(VMTemplateVO.class);
-        when(templateDao.findById(currentTemplateId)).thenReturn(currentTemplate);
+        when(templateDao.findByIdIncludingRemoved(currentTemplateId)).thenReturn(currentTemplate);
         when(volumeDaoMock.findByInstanceAndType(vmId, Volume.Type.ROOT)).thenReturn(new ArrayList<>());
 
         userVmManagerImpl.restoreVirtualMachine(accountMock, vmId, newTemplateId, null, false, null);
@@ -2039,7 +2051,7 @@ public class UserVmManagerImplTest {
 
         VMTemplateVO currentTemplate = Mockito.mock(VMTemplateVO.class);
         when(currentTemplate.isDeployAsIs()).thenReturn(false);
-        when(templateDao.findById(currentTemplateId)).thenReturn(currentTemplate);
+        when(templateDao.findByIdIncludingRemoved(currentTemplateId)).thenReturn(currentTemplate);
         List<VolumeVO> volumes = new ArrayList<>();
         VolumeVO rootVolume1 = Mockito.mock(VolumeVO.class);
         volumes.add(rootVolume1);
@@ -2064,7 +2076,7 @@ public class UserVmManagerImplTest {
         when(userVmVoMock.getTemplateId()).thenReturn(currentTemplateId);
 
         VMTemplateVO currentTemplate = Mockito.mock(VMTemplateVO.class);
-        when(templateDao.findById(currentTemplateId)).thenReturn(currentTemplate);
+        when(templateDao.findByIdIncludingRemoved(currentTemplateId)).thenReturn(currentTemplate);
         List<VolumeVO> volumes = new ArrayList<>();
         VolumeVO rootVolumeOfVm = Mockito.mock(VolumeVO.class);
         volumes.add(rootVolumeOfVm);
@@ -2608,6 +2620,9 @@ public class UserVmManagerImplTest {
                         Mockito.any());
         Mockito.doAnswer(invocation -> calls.add("routers told, in transaction: " + inTransaction[0])).when(userVmManagerImpl).updateDhcpEntriesOwner(userVmVoMock);
 
+        ReflectionTestUtils.setField(userVmManagerImpl, "_vmInstanceDao", vmInstanceDaoMock);
+        when(vmInstanceDaoMock.lockRow(anyLong(), eq(true))).thenReturn(userVmVoMock);
+        when(_serviceOfferingDao.findByIdIncludingRemoved(anyLong(), anyLong())).thenReturn(serviceOfferingVoMock);
         try (MockedStatic<Transaction> transaction = mockStatic(Transaction.class)) {
             transaction.when(() -> Transaction.execute(any(TransactionCallback.class))).thenAnswer(invocation -> {
                 inTransaction[0] = true;
@@ -4815,8 +4830,9 @@ public class UserVmManagerImplTest {
         doNothing().when(userVmManagerImpl).checkUnmanagingVMOngoingVolumeSnapshots(any(UserVmVO.class));
         doNothing().when(userVmManagerImpl).checkUnmanagingVMVolumes(any(UserVmVO.class), any(List.class));
         doNothing().when(userVmManagerImpl).cleanupUnmanageVMResources(any(UserVmVO.class));
-        doNothing().when(userVmManagerImpl).unmanageVMFromDB(anyLong());
-        doNothing().when(userVmManagerImpl).publishUnmanageVMUsageEvents(any(UserVmVO.class), any(List.class));
+        ServiceOfferingVO offering = mock(ServiceOfferingVO.class);
+        doReturn(offering).when(userVmManagerImpl).unmanageVMFromDB(anyLong());
+        doNothing().when(userVmManagerImpl).publishUnmanageVMUsageEvents(any(UserVmVO.class), any(ServiceOfferingVO.class), any(List.class));
         Pair<Boolean, String> result = userVmManagerImpl.unmanageUserVM(vmId, null);
         assertTrue(result.first());
         assertEquals("Unmanaged successfully", result.second());
@@ -4825,7 +4841,7 @@ public class UserVmManagerImplTest {
         verify(userVmManagerImpl, times(1)).checkUnmanagingVMVolumes(userVmVoMock, Collections.emptyList());
         verify(userVmManagerImpl, times(1)).cleanupUnmanageVMResources(userVmVoMock);
         verify(userVmManagerImpl, times(1)).unmanageVMFromDB(vmId);
-        verify(userVmManagerImpl, times(1)).publishUnmanageVMUsageEvents(userVmVoMock, Collections.emptyList());
+        verify(userVmManagerImpl, times(1)).publishUnmanageVMUsageEvents(userVmVoMock, offering, Collections.emptyList());
         verify(userVmDao, times(1)).releaseFromLockTable(vmId);
     }
 
@@ -5543,7 +5559,7 @@ public class UserVmManagerImplTest {
         when(cmd.getTemplateId()).thenReturn(null);
         when(cmd.getRootDiskOfferingId()).thenReturn(null);
         when(cmd.getDetails()).thenReturn(rootDiskSizeGiB("10"));
-        when(userVmVoMock.getTemplateId()).thenReturn(templateId);
+        rootVolumeOfTemplate(templateId);
         lenient().when(userVmVoMock.getDomainId()).thenReturn(1L);
         doReturn(false).when(userVmManagerImpl).isVMPartOfAnyCKSCluster(userVmVoMock);
         VMTemplateVO template = templateOfSize(2L * GiB_TO_BYTES);
@@ -6425,7 +6441,7 @@ public class UserVmManagerImplTest {
         when(cmd.getTemplateId()).thenReturn(null);
         when(cmd.getRootDiskOfferingId()).thenReturn(null);
         when(cmd.getDetails()).thenReturn(rootDiskSizeGiB("9"));
-        when(userVmVoMock.getTemplateId()).thenReturn(templateId);
+        rootVolumeOfTemplate(templateId);
         lenient().when(userVmVoMock.getDomainId()).thenReturn(1L);
         doReturn(false).when(userVmManagerImpl).isVMPartOfAnyCKSCluster(userVmVoMock);
         VMTemplateVO template = templateOfSize(2L * GiB_TO_BYTES);
@@ -6439,6 +6455,91 @@ public class UserVmManagerImplTest {
         when(cmd.getDetails()).thenReturn(rootDiskSizeGiB("10"));
         userVmManagerImpl.restoreVM(cmd);
         verify(virtualMachineManager).restoreVirtualMachine(anyLong(), isNull(), isNull(), eq(false), any());
+    }
+
+    private void rootVolumeOfTemplate(Long rootTemplateId) {
+        VolumeVO root = mock(VolumeVO.class);
+        lenient().when(root.getTemplateId()).thenReturn(rootTemplateId);
+        lenient().when(volumeDaoMock.findByInstanceAndType(vmId, Volume.Type.ROOT)).thenReturn(List.of(root));
+    }
+
+    @Test
+    public void aReinstallWithoutATemplateFollowsTheSizeRulesOfTheTemplateOfTheRootVolume() throws Exception {
+        RestoreVMCmd cmd = mock(RestoreVMCmd.class);
+        when(cmd.getVmId()).thenReturn(vmId);
+        when(cmd.getTemplateId()).thenReturn(null);
+        when(cmd.getRootDiskOfferingId()).thenReturn(null);
+        when(cmd.getDetails()).thenReturn(rootDiskSizeGiB("20"));
+        lenient().when(userVmVoMock.getTemplateId()).thenReturn(templateId);
+        lenient().when(userVmVoMock.getDomainId()).thenReturn(1L);
+        doReturn(false).when(userVmManagerImpl).isVMPartOfAnyCKSCluster(userVmVoMock);
+        VMTemplateVO small = templateOfSize(2L * GiB_TO_BYTES);
+        VMTemplateVO large = templateOfSize(30L * GiB_TO_BYTES);
+        lenient().when(templateDao.findById(templateId)).thenReturn(small);
+        lenient().when(templateDao.findById(82L)).thenReturn(large);
+
+        rootVolumeOfTemplate(82L);
+        InvalidParameterValueException e = assertThrows(InvalidParameterValueException.class, () -> userVmManagerImpl.restoreVM(cmd));
+        assertTrue(e.getMessage(), e.getMessage().contains("30"));
+        verify(virtualMachineManager, never()).restoreVirtualMachine(anyLong(), any(), any(), anyBoolean(), any());
+
+        // the template the Instance names is too large for the size, and that of its root is not
+        lenient().when(templateDao.findById(templateId)).thenReturn(large);
+        lenient().when(templateDao.findById(82L)).thenReturn(small);
+        userVmManagerImpl.restoreVM(cmd);
+        verify(virtualMachineManager).restoreVirtualMachine(anyLong(), isNull(), isNull(), eq(false), any());
+    }
+
+    @Test
+    public void aReinstallFromTheTemplateOfASwappedRootVolumeMakesItTheTemplateOfTheInstance() throws Exception {
+        VolumeVO root = reinstallFixture(VirtualMachine.State.Stopped);
+        doNothing().when(volumeApiService).validateDestroyVolume(eq(root), eq(accountMock), anyBoolean(), anyBoolean());
+        when(root.getTemplateId()).thenReturn(82L);
+        VMTemplateVO ofTheRoot = mock(VMTemplateVO.class);
+        when(ofTheRoot.getId()).thenReturn(82L);
+        lenient().when(ofTheRoot.getGuestOSId()).thenReturn(7L);
+        when(templateDao.findById(82L)).thenReturn(ofTheRoot);
+        // the template the Instance names is removed
+        VMTemplateVO named = templateDao.findById(31L);
+        lenient().when(templateDao.findById(31L)).thenReturn(null);
+        lenient().when(templateDao.findByIdIncludingRemoved(31L)).thenReturn(named);
+        when(templateDataStoreDao.findByTemplateZoneReady(82L, 1L)).thenReturn(mock(TemplateDataStoreVO.class));
+        ServiceOfferingVO offering = mock(ServiceOfferingVO.class);
+        lenient().when(_serviceOfferingDao.findById(anyLong())).thenReturn(offering);
+        boolean[] locked = {false};
+        VMInstanceVO row = mock(VMInstanceVO.class);
+        when(vmInstanceDaoMock.lockRow(vmId, true)).thenAnswer(i -> {
+            locked[0] = true;
+            return row;
+        });
+        lenient().when(_serviceOfferingDao.findById(anyLong(), anyLong())).thenReturn(mock(ServiceOfferingVO.class));
+        lenient().when(_serviceOfferingDao.findByIdIncludingRemoved(anyLong(), anyLong())).thenAnswer(i -> locked[0] ? offering : mock(ServiceOfferingVO.class));
+        ReflectionTestUtils.setField(userVmVoMock, "type", VirtualMachine.Type.User);
+        lenient().doReturn(false).when(userVmManagerImpl).checkIfDynamicScalingCanBeEnabled(any(), any(), any(), any());
+        VolumeVO duplicate = mock(VolumeVO.class);
+        lenient().when(duplicate.getId()).thenReturn(71L);
+        when(volumeOrchestrationService.allocateDuplicateVolume(root, null, null)).thenReturn(duplicate);
+        lenient().when(volumeDaoMock.findById(71L)).thenReturn(duplicate);
+        doReturn(null).when(userVmManagerImpl).getRootVolumeSizeForVmRestore(any(), any(), any(), any(), any(), eq(true));
+        ReflectionTestUtils.setField(userVmManagerImpl, "_usageEventDao", mock(UsageEventDao.class));
+        ReflectionTestUtils.setField(userVmManagerImpl, "internalBackupService", mock(org.apache.cloudstack.backup.InternalBackupService.class));
+
+        when(entityManager.findById(eq(User.class), any())).thenReturn(callerUser);
+        when(entityManager.findById(eq(Account.class), any())).thenReturn(callerAccount);
+        Object previousEntityManager = ReflectionTestUtils.getField(CallContext.class, "s_entityMgr");
+        ReflectionTestUtils.setField(CallContext.class, "s_entityMgr", entityManager);
+        try (MockedStatic<Transaction> transaction = mockStatic(Transaction.class);
+             MockedStatic<UsageEventUtils> usage = mockStatic(UsageEventUtils.class)) {
+            transaction.when(() -> Transaction.execute(any(TransactionCallbackWithException.class)))
+                    .thenAnswer(i -> ((TransactionCallbackWithException<Object, RuntimeException>) i.getArgument(0)).doInTransaction(null));
+            userVmManagerImpl.restoreVirtualMachine(accountMock, vmId, null, null, false, null);
+        } finally {
+            ReflectionTestUtils.setField(CallContext.class, "s_entityMgr", previousEntityManager);
+        }
+
+        verify(userVmVoMock).setTemplateId(82L);
+        verify(userVmVoMock).setGuestOSId(7L);
+        verify(resourceLimitMgr).updateVmResourceCountForTemplateChange(anyLong(), anyBoolean(), eq(offering), eq(named), eq(ofTheRoot));
     }
 
     private static final long OFFERING_CHANGE_VM_ID = 6161L;
@@ -6480,6 +6581,7 @@ public class UserVmManagerImplTest {
         lenient().when(vm.getTemplateId()).thenReturn(templateId);
         lenient().when(vm.isDisplay()).thenReturn(true);
         when(vmInstanceDao.findById(OFFERING_CHANGE_VM_ID)).thenReturn(vm);
+        lenient().when(vmInstanceDao.lockRow(OFFERING_CHANGE_VM_ID, true)).thenReturn(vm);
         lenient().when(_serviceOfferingDao.findByIdIncludingRemoved(OFFERING_CHANGE_VM_ID, currentId)).thenReturn(current);
         lenient().when(accountManager.getActiveAccountById(5L)).thenReturn(account);
         VolumeVO root = new VolumeVO(Volume.Type.ROOT, "ROOT-6161", zoneId, 1L, 5L, currentDiskOfferingId, Storage.ProvisioningType.THIN,
@@ -7015,6 +7117,7 @@ public class UserVmManagerImplTest {
         lenient().when(offering.getRamSize()).thenReturn(ramMb);
         lenient().when(offering.getSpeed()).thenReturn(1000);
         lenient().when(offering.isDynamicScalingEnabled()).thenReturn(true);
+        lenient().when(offering.getVgpuProfileId()).thenReturn(null);
         return offering;
     }
 
@@ -7195,11 +7298,13 @@ public class UserVmManagerImplTest {
         VMTemplateVO template = mock(VMTemplateVO.class);
         when(template.getId()).thenReturn(currentTemplateId);
         when(templateDao.findById(currentTemplateId)).thenReturn(template);
+        when(templateDao.findByIdIncludingRemoved(currentTemplateId)).thenReturn(template);
         when(templateDataStoreDao.findByTemplateZoneReady(currentTemplateId, 1L)).thenReturn(mock(TemplateDataStoreVO.class));
         VolumeVO root = mock(VolumeVO.class);
         when(root.getTemplateId()).thenReturn(currentTemplateId);
         when(root.getSize()).thenReturn(10L << 30);
         when(root.getState()).thenReturn(rootState);
+        lenient().when(vmInstanceDaoMock.lockRow(vmId, true)).thenReturn(mock(VMInstanceVO.class));
         when(volumeDaoMock.findByInstanceAndType(vmId, Volume.Type.ROOT)).thenReturn(List.of(root));
         doReturn(null).when(userVmManagerImpl).getRootVolumeSizeForVmRestore(any(), any(), any(), any(), any(), eq(false));
         lenient().doThrow(new CloudRuntimeException("the old root volume cannot go")).when(volumeApiService).validateDestroyVolume(eq(root),
@@ -7403,12 +7508,20 @@ public class UserVmManagerImplTest {
         ReflectionTestUtils.setField(userVmManagerImpl, "_vmInstanceDao", vmInstanceDao);
         VMInstanceVO vm = mock(VMInstanceVO.class);
         when(vm.getId()).thenReturn(vmId);
-        when(vmInstanceDao.findById(vmId)).thenReturn(vm);
+        when(vm.getServiceOfferingId()).thenReturn(CUSTOM_OFFERING);
+        when(vmInstanceDao.lockRow(vmId, true)).thenReturn(vm);
+        ServiceOfferingVO sized = mock(ServiceOfferingVO.class);
+        when(_serviceOfferingDao.findByIdIncludingRemoved(vmId, CUSTOM_OFFERING)).thenReturn(sized);
 
-        userVmManagerImpl.unmanageVMFromDB(vmId);
+        try (MockedStatic<Transaction> transaction = mockStatic(Transaction.class)) {
+            transaction.when(() -> Transaction.execute(any(TransactionCallback.class))).thenAnswer(i -> ((TransactionCallback<?>) i.getArgument(0)).doInTransaction(null));
+            assertSame("with the size it had", sized, userVmManagerImpl.unmanageVMFromDB(vmId));
+        }
 
-        InOrder inOrder = Mockito.inOrder(vmLeaseManager, vmInstanceDetailsDao, vmInstanceDao);
+        InOrder inOrder = Mockito.inOrder(vmLeaseManager, vmInstanceDetailsDao, vmInstanceDao, _serviceOfferingDao);
         inOrder.verify(vmLeaseManager).endSession(vmId);
+        inOrder.verify(vmInstanceDao).lockRow(vmId, true);
+        inOrder.verify(_serviceOfferingDao).findByIdIncludingRemoved(vmId, CUSTOM_OFFERING);
         inOrder.verify(vmInstanceDetailsDao).removeDetails(vmId);
         inOrder.verify(vmInstanceDao).update(eq(vmId), any(VMInstanceVO.class));
     }
@@ -8159,6 +8272,8 @@ public class UserVmManagerImplTest {
         lenient().when(vmInstanceDetailsDao.findSshNamePrefix(vmId)).thenReturn(prefix);
     }
 
+    private org.mockito.stubbing.Answer<VMInstanceVO> lockOfTheMovedRow = i -> userVmVoMock;
+
     /** Moves the Instance to the account, the steps that change its owner left out. */
     private void moveTo(AccountVO newAccount) throws Exception {
         Mockito.doReturn(true).when(accountManager).isRootAdmin(Mockito.anyLong());
@@ -8174,6 +8289,11 @@ public class UserVmManagerImplTest {
         Mockito.lenient().doNothing().when(userVmManagerImpl).executeStepsToChangeOwnershipOfVm(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(),
                 Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
         Mockito.lenient().doNothing().when(userVmManagerImpl).updateDhcpEntriesOwner(userVmVoMock);
+        ReflectionTestUtils.setField(userVmManagerImpl, "_vmInstanceDao", vmInstanceDaoMock);
+        lenient().when(vmInstanceDaoMock.lockRow(anyLong(), eq(true))).thenAnswer(lockOfTheMovedRow);
+        if (_serviceOfferingDao.findByIdIncludingRemoved(vmId, CUSTOM_OFFERING) == null) {
+            lenient().when(_serviceOfferingDao.findByIdIncludingRemoved(anyLong(), anyLong())).thenReturn(serviceOfferingVoMock);
+        }
         try (MockedStatic<Transaction> transaction = mockStatic(Transaction.class)) {
             transaction.when(() -> Transaction.execute(any(TransactionCallback.class)))
                     .thenAnswer(invocation -> ((TransactionCallback<?>) invocation.getArgument(0)).doInTransaction(null));
@@ -8813,16 +8933,6 @@ public class UserVmManagerImplTest {
         verify(serviceOfferingJoinDao, never()).findById(anyLong());
     }
 
-    private VMTemplateVO gpuImage(String types) {
-        VMTemplateVO template = Mockito.mock(VMTemplateVO.class);
-        lenient().when(template.getId()).thenReturn(81L);
-        lenient().when(template.getDisplayText()).thenReturn("Ubuntu 26.04 LTS (A100)");
-        ResourceTagVO tag = types == null ? null : new ResourceTagVO(GpuImages.TAG, types, 1L, 1L, 81L,
-                ResourceTag.ResourceObjectType.Template, null, "t-uuid");
-        lenient().when(resourceTagDao.findByKey(81L, ResourceTag.ResourceObjectType.Template, GpuImages.TAG)).thenReturn(tag);
-        return template;
-    }
-
     private ServiceOffering gpuOffering(String hostTags, boolean gpu) {
         ServiceOffering offering = Mockito.mock(ServiceOffering.class);
         lenient().when(offering.getName()).thenReturn(hostTags);
@@ -8831,27 +8941,1380 @@ public class UserVmManagerImplTest {
         return offering;
     }
 
-    @Test
-    public void checkGpuImageReadsTheTemplateTag() {
-        Mockito.doCallRealMethod().when(userVmManagerImpl).checkGpuImage(any(), any(), anyBoolean());
-        when(accountManager.isRootAdmin(anyLong())).thenReturn(false);
-        VMTemplateVO a100Image = gpuImage("a100-40g,a100-80g,a6000");
-        userVmManagerImpl.checkGpuImage(a100Image, gpuOffering("a6000", true), true);
-        userVmManagerImpl.checkGpuImage(a100Image, gpuOffering("cpu", false), false);
-        InvalidParameterValueException e = assertThrows(InvalidParameterValueException.class,
-                () -> userVmManagerImpl.checkGpuImage(a100Image, gpuOffering("cpu", false), true));
-        assertTrue(e.getMessage(), e.getMessage().contains("Ubuntu 26.04 LTS (A100)"));
-        assertThrows(InvalidParameterValueException.class,
-                () -> userVmManagerImpl.checkGpuImage(a100Image, gpuOffering("gtx1080", true), false));
+    private void imageRuleApplies() {
+        Mockito.doCallRealMethod().when(userVmManagerImpl).checkGpuImage(any(), any(), any());
+        lenient().when(accountManager.isRootAdmin(anyLong())).thenReturn(false);
+        updateDefaultConfigValue(UserVmManager.GpuImageHostTags, "image-1=gpu-a;image-2=gpu-d", false);
     }
 
     @Test
-    public void checkGpuImageRefusesAPlainTemplateOnAGpuButNotTheRootAdmin() {
-        Mockito.doCallRealMethod().when(userVmManagerImpl).checkGpuImage(any(), any(), anyBoolean());
-        VMTemplateVO plain = gpuImage(null);
-        when(accountManager.isRootAdmin(anyLong())).thenReturn(false);
-        assertThrows(InvalidParameterValueException.class, () -> userVmManagerImpl.checkGpuImage(plain, gpuOffering("a6000", true), false));
+    public void checkGpuImageReadsTheHostTagsOfTheImageFromTheSetting() {
+        imageRuleApplies();
+        userVmManagerImpl.checkGpuImage("image-1", "Volume root", gpuOffering("gpu-a", true));
+        userVmManagerImpl.checkGpuImage("image-1", "Volume root", gpuOffering("cpu", false));
+        userVmManagerImpl.checkGpuImage(null, "Volume root", gpuOffering("cpu", false));
+        InvalidParameterValueException e = assertThrows(InvalidParameterValueException.class,
+                () -> userVmManagerImpl.checkGpuImage("image-1", "Volume root", gpuOffering("gpu-d", true)));
+        assertEquals("Volume root holds the GPU image image-1, which is not made for the GPU of offering gpu-d: choose an image made for its GPU", e.getMessage());
+
+        updateDefaultConfigValue(UserVmManager.GpuImageHostTags, "image-1=gpu-a,gpu-d", true);
+        userVmManagerImpl.checkGpuImage("image-1", "Volume root", gpuOffering("gpu-d", true));
+    }
+
+    @Test
+    public void checkGpuImageRefusesADiskWithoutAnImageOnAGpuButNotTheRootAdmin() {
+        imageRuleApplies();
+        assertThrows(InvalidParameterValueException.class, () -> userVmManagerImpl.checkGpuImage(null, "Volume root", gpuOffering("gpu-a", true)));
         when(accountManager.isRootAdmin(anyLong())).thenReturn(true);
-        userVmManagerImpl.checkGpuImage(plain, gpuOffering("a6000", true), false);
+        userVmManagerImpl.checkGpuImage(null, "Volume root", gpuOffering("gpu-a", true));
+    }
+
+    @Test
+    public void theImageSettingIsGlobalDynamicAndEmptyByDefaultAndRefusesAMalformedValue() {
+        ConfigKey<?> key = Arrays.stream(userVmManagerImpl.getConfigKeys()).filter(k -> "gpu.image.host.tags".equals(k.key())).findFirst().orElse(null);
+        assertNotNull(key);
+        assertTrue(key.isDynamic());
+        assertEquals("", key.defaultValue());
+        assertEquals(List.of(ConfigKey.Scope.Global), key.getScopes());
+        assertTrue(key instanceof ValidatedConfigKey);
+        ValidatedConfigKey<?> validated = (ValidatedConfigKey<?>) key;
+        validated.validateValue("");
+        validated.validateValue("image-1=gpu-a, gpu-b; image-2 = gpu-d");
+        InvalidParameterValueException e = assertThrows(InvalidParameterValueException.class, () -> validated.validateValue("image-1=gpu-a;gpu-d"));
+        assertTrue(e.getMessage(), e.getMessage().contains("gpu.image.host.tags") && e.getMessage().contains("[gpu-d]"));
+    }
+
+    private static final long ROOT_ID = 6162L;
+    private static final String NO_IMAGE = "Volume ROOT-6161 holds no GPU image, and offering gpu-a-1 has a GPU: choose an image made for its GPU";
+
+    /** An Instance on CPUs whose root volume holds the image, and offering 22 with a GPU. */
+    private VMInstanceVO instanceWithRootOf(String image) {
+        imageRuleApplies();
+        ServiceOfferingVO cpu = offeringWithRoot(21L, false, 41L, null);
+        rootDiskOffering(41L, 0L);
+        ServiceOfferingVO gpu = offeringWithRoot(22L, true, 42L, 3L);
+        lenient().when(gpu.getName()).thenReturn("gpu-a-1");
+        lenient().when(gpu.getHostTag()).thenReturn("gpu-a");
+        rootDiskOffering(42L, 0L);
+        VolumeVO root = stoppedInstanceOn(cpu);
+        ReflectionTestUtils.setField(root, "id", ROOT_ID);
+        lenient().when(volumeDaoMock.findByInstanceAndType(OFFERING_CHANGE_VM_ID, Volume.Type.ROOT)).thenReturn(List.of(root));
+        // the template the Instance names holds the image of the offering's GPU
+        lenient().when(diskGpuImageDao.ofTemplate(any())).thenReturn("image-1");
+        lenient().when(diskGpuImageDao.ofVolume(ROOT_ID)).thenReturn(image);
+        return ((VMInstanceDao) ReflectionTestUtils.getField(userVmManagerImpl, "_vmInstanceDao")).findById(OFFERING_CHANGE_VM_ID);
+    }
+
+    @Test
+    public void offeringChangeOfAStoppedInstanceGoesByTheImageOfItsRootVolume() throws Exception {
+        instanceWithRootOf(null);
+        InvalidParameterValueException e = assertThrows(InvalidParameterValueException.class,
+                () -> userVmManagerImpl.upgradeVirtualMachine(OFFERING_CHANGE_VM_ID, 22L, new HashMap<>()));
+        assertEquals(NO_IMAGE, e.getMessage());
+
+        instanceWithRootOf("image-1");
+        lenient().when(diskGpuImageDao.ofTemplate(any())).thenReturn(null);
+        assertTrue("its template is gone", userVmManagerImpl.upgradeVirtualMachine(OFFERING_CHANGE_VM_ID, 22L, new HashMap<>()));
+    }
+
+    @Test
+    public void theImageIsCheckedOnTheLockedRowBeforeTheOfferingIsWritten() throws Exception {
+        instanceWithRootOf("image-1");
+        VMInstanceDao vmInstanceDao = (VMInstanceDao) ReflectionTestUtils.getField(userVmManagerImpl, "_vmInstanceDao");
+
+        assertTrue(userVmManagerImpl.upgradeVirtualMachine(OFFERING_CHANGE_VM_ID, 22L, new HashMap<>()));
+
+        InOrder order = Mockito.inOrder(vmInstanceDao, volumeDaoMock, diskGpuImageDao, userVmManagerImpl, volumeApiService, virtualMachineManager);
+        order.verify(vmInstanceDao).lockRow(OFFERING_CHANGE_VM_ID, true);
+        order.verify(volumeDaoMock).findByInstanceAndType(OFFERING_CHANGE_VM_ID, Volume.Type.ROOT);
+        order.verify(diskGpuImageDao).ofVolume(ROOT_ID);
+        order.verify(userVmManagerImpl).checkGpuImage(eq("image-1"), any(), any());
+        order.verify(volumeApiService).assignDiskOfferingKeepingSize(any(), any());
+        order.verify(virtualMachineManager).upgradeVmDb(eq(OFFERING_CHANGE_VM_ID), any(), any());
+    }
+
+    @Test
+    public void aRootReplacedBeforeTheRowIsLockedRefusesTheOffering() {
+        VMInstanceVO vm = instanceWithRootOf("image-1");
+        VMInstanceDao vmInstanceDao = (VMInstanceDao) ReflectionTestUtils.getField(userVmManagerImpl, "_vmInstanceDao");
+        when(vmInstanceDao.lockRow(OFFERING_CHANGE_VM_ID, true)).thenAnswer(i -> {
+            when(diskGpuImageDao.ofVolume(ROOT_ID)).thenReturn(null);
+            return vm;
+        });
+
+        InvalidParameterValueException e = assertThrows(InvalidParameterValueException.class,
+                () -> userVmManagerImpl.upgradeVirtualMachine(OFFERING_CHANGE_VM_ID, 22L, new HashMap<>()));
+
+        assertEquals(NO_IMAGE, e.getMessage());
+        verify(vmInstanceDao).lockRow(OFFERING_CHANGE_VM_ID, true);
+        verify(volumeApiService, never()).assignDiskOfferingKeepingSize(any(), any());
+        verify(virtualMachineManager, never()).upgradeVmDb(anyLong(), any(), any());
+    }
+
+    @Test
+    public void everyRootVolumeOfTheInstanceMustSuitTheOffering() {
+        instanceWithRootOf("image-1");
+        VolumeVO plain = mock(VolumeVO.class);
+        when(plain.getId()).thenReturn(ROOT_ID + 1);
+        when(plain.getName()).thenReturn("ROOT-6161");
+        VolumeVO root = volumeDaoMock.findByInstanceAndType(OFFERING_CHANGE_VM_ID, Volume.Type.ROOT).get(0);
+        for (List<VolumeVO> roots : List.of(List.of(root, plain), List.of(plain, root))) {
+            when(volumeDaoMock.findByInstanceAndType(OFFERING_CHANGE_VM_ID, Volume.Type.ROOT)).thenReturn(roots);
+            InvalidParameterValueException e = assertThrows(InvalidParameterValueException.class,
+                    () -> userVmManagerImpl.upgradeVirtualMachine(OFFERING_CHANGE_VM_ID, 22L, new HashMap<>()));
+            assertEquals(NO_IMAGE, e.getMessage());
+        }
+    }
+
+    @Test
+    public void aRunningInstanceNeitherTakesNorGivesBackAGpu() throws Exception {
+        VMInstanceVO vm = instanceWithRootOf("image-1");
+        lenient().when(vm.getState()).thenReturn(VirtualMachine.State.Running);
+        lenient().when(vm.getHypervisorType()).thenReturn(Hypervisor.HypervisorType.KVM);
+        HostVO host = mock(HostVO.class);
+        lenient().when(host.checkHostServiceOfferingAndTemplateTags(any(), any(), any())).thenReturn(true);
+        lenient().when(hostDao.findById(any())).thenReturn(host);
+
+        InvalidParameterValueException e = assertThrows(InvalidParameterValueException.class,
+                () -> userVmManagerImpl.upgradeVirtualMachine(OFFERING_CHANGE_VM_ID, 22L, new HashMap<>()));
+        assertTrue(e.getMessage(), e.getMessage().contains("only while it is stopped"));
+
+        ServiceOfferingVO withGpu = _serviceOfferingDao.findById(22L);
+        lenient().when(_serviceOfferingDao.findByIdIncludingRemoved(OFFERING_CHANGE_VM_ID, 21L)).thenReturn(withGpu);
+        offeringWithRoot(24L, true, 42L, null);
+        e = assertThrows(InvalidParameterValueException.class, () -> userVmManagerImpl.upgradeVirtualMachine(OFFERING_CHANGE_VM_ID, 24L, new HashMap<>()));
+        assertTrue(e.getMessage(), e.getMessage().contains("only while it is stopped"));
+    }
+
+    @Test
+    public void reinstallChecksATemplateOtherThanThatOfTheRootVolume() throws Exception {
+        VolumeVO root = reinstallFixture(VirtualMachine.State.Stopped);
+        VMTemplateVO template = templateDao.findById(31L);
+        when(template.getFormat()).thenReturn(Storage.ImageFormat.QCOW2);
+        ServiceOfferingVO offering = mock(ServiceOfferingVO.class);
+        when(userVmVoMock.getServiceOfferingId()).thenReturn(22L);
+        lenient().when(_serviceOfferingDao.findByIdIncludingRemoved(vmId, 22L)).thenReturn(offering);
+
+        CloudRuntimeException afterTheChecks = assertThrows(CloudRuntimeException.class,
+                () -> userVmManagerImpl.restoreVirtualMachine(accountMock, vmId, 31L, null, false, null));
+        assertEquals("the old root volume cannot go", afterTheChecks.getMessage());
+        verify(userVmManagerImpl, never()).checkGpuImage(any(), any(), any());
+
+        // the Instance still names template 31, but its root volume is of another
+        when(root.getTemplateId()).thenReturn(82L);
+        when(diskGpuImageDao.ofTemplate(31L)).thenReturn("image-2");
+        lenient().doThrow(new InvalidParameterValueException("refused by the image rule")).when(userVmManagerImpl).checkGpuImage(eq("image-2"), any(), eq(offering));
+        InvalidParameterValueException e = assertThrows(InvalidParameterValueException.class,
+                () -> userVmManagerImpl.restoreVirtualMachine(accountMock, vmId, 31L, null, false, null));
+        assertEquals("refused by the image rule", e.getMessage());
+    }
+
+    @Test
+    public void anInstanceWithoutARootVolumeTakesNoGpuWhateverTemplateItNames() throws Exception {
+        // the root volume of another template is still being attached
+        instanceWithRootOf(null);
+        when(volumeDaoMock.findByInstanceAndType(OFFERING_CHANGE_VM_ID, Volume.Type.ROOT)).thenReturn(List.of());
+        ServiceOfferingVO cpu = offeringWithRoot(24L, true, 42L, null);
+
+        InvalidParameterValueException e = assertThrows(InvalidParameterValueException.class,
+                () -> userVmManagerImpl.upgradeVirtualMachine(OFFERING_CHANGE_VM_ID, 22L, new HashMap<>()));
+        assertTrue(e.getMessage(), e.getMessage().contains("has no root volume, holds no GPU image, and offering gpu-a-1 has a GPU"));
+
+        assertTrue(userVmManagerImpl.upgradeVirtualMachine(OFFERING_CHANGE_VM_ID, 24L, new HashMap<>()));
+        verify(virtualMachineManager).upgradeVmDb(eq(OFFERING_CHANGE_VM_ID), eq(cpu), any());
+    }
+
+    private void assertDeployIsRefusedByTheImageRule(DeployVMCmd deployVMCmd, String image) throws Exception {
+        lenient().when(accountService.getActiveAccountById(accountId)).thenReturn(account);
+        lenient().when(entityManager.findById(DataCenter.class, zoneId)).thenReturn(_dcMock);
+        lenient().when(entityManager.findById(ServiceOffering.class, serviceOfferingId)).thenReturn(serviceOffering);
+        lenient().when(templateMock.getHypervisorType()).thenReturn(Hypervisor.HypervisorType.KVM);
+        lenient().when(templateMock.getFormat()).thenReturn(Storage.ImageFormat.QCOW2);
+        lenient().when(templateMock.getId()).thenReturn(templateId);
+        lenient().doThrow(new InvalidParameterValueException("refused by the image rule")).when(userVmManagerImpl).checkGpuImage(eq(image), any(), eq(serviceOffering));
+
+        InvalidParameterValueException e = assertThrows(InvalidParameterValueException.class, () -> userVmManagerImpl.createVirtualMachine(deployVMCmd));
+
+        assertEquals("refused by the image rule", e.getMessage());
+        verify(userVmManagerImpl).checkGpuImage(eq(image), any(), eq(serviceOffering));
+    }
+
+    @Test
+    public void aDeployFromATemplateAppliesTheImageRule() throws Exception {
+        DeployVMCmd deployVMCmd = new DeployVMCmd();
+        ReflectionTestUtils.setField(deployVMCmd, "zoneId", zoneId);
+        ReflectionTestUtils.setField(deployVMCmd, "templateId", templateId);
+        ReflectionTestUtils.setField(deployVMCmd, "serviceOfferingId", serviceOfferingId);
+        deployVMCmd._accountService = accountService;
+        lenient().when(accountService.finalizeAccountId(nullable(String.class), nullable(Long.class), nullable(Long.class), eq(true))).thenReturn(accountId);
+        lenient().when(entityManager.findById(VirtualMachineTemplate.class, templateId)).thenReturn(templateMock);
+        when(diskGpuImageDao.ofTemplate(templateId)).thenReturn("image-of-the-template");
+        assertDeployIsRefusedByTheImageRule(deployVMCmd, "image-of-the-template");
+    }
+
+    @Test
+    public void aDeployFromAVolumeAppliesTheImageRuleToTheVolume() throws Exception {
+        lenient().when(entityManager.findByIdIncludingRemoved(VirtualMachineTemplate.class, templateId)).thenReturn(templateMock);
+        lenient().when(volumeDataFactory.getVolume(volumeId)).thenReturn(volumeInfo);
+        lenient().when(volumeInfo.getTemplateId()).thenReturn(templateId);
+        lenient().when(volumeInfo.getInstanceId()).thenReturn(null);
+        lenient().when(volumeInfo.getDataStore()).thenReturn(primaryDataStore);
+        lenient().when(primaryDataStore.getScope()).thenReturn(scopeMock);
+        lenient().when(scopeMock.getScopeType()).thenReturn(ScopeType.ZONE);
+        lenient().when(volumeInfo.getId()).thenReturn(volumeId);
+        when(diskGpuImageDao.ofVolume(volumeId)).thenReturn("image-of-the-volume");
+        assertDeployIsRefusedByTheImageRule(getDeployVMCmdFromVolume(), "image-of-the-volume");
+    }
+
+    @Test
+    public void aDeployFromASnapshotAppliesTheImageRuleToTheSnapshot() throws Exception {
+        lenient().when(entityManager.findByIdIncludingRemoved(VirtualMachineTemplate.class, templateId)).thenReturn(templateMock);
+        lenient().when(snapshotMock.getId()).thenReturn(snashotId);
+        when(diskGpuImageDao.ofSnapshot(snashotId)).thenReturn("image-of-the-snapshot");
+        assertDeployIsRefusedByTheImageRule(aDeploymentFromTheSnapshot(), "image-of-the-snapshot");
+    }
+
+    private static final long ANOTHER_ACCOUNT = 99L;
+
+    /** Access is judged as for a User account: no template of another account is public, and none grants a launch permission. */
+    private void accessIsThatOfAUser(Account user) {
+        AccountVO another = mock(AccountVO.class);
+        lenient().when(another.getId()).thenReturn(ANOTHER_ACCOUNT);
+        lenient().when(another.getType()).thenReturn(Account.Type.NORMAL);
+        AccountDao accounts = mock(AccountDao.class);
+        lenient().when(accounts.findById(ANOTHER_ACCOUNT)).thenReturn(another);
+        DomainChecker checker = mock(DomainChecker.class, Mockito.CALLS_REAL_METHODS);
+        ReflectionTestUtils.setField(checker, "logger", org.apache.logging.log4j.LogManager.getLogger(DomainChecker.class));
+        ReflectionTestUtils.setField(checker, "_accountDao", accounts);
+        ReflectionTestUtils.setField(checker, "_accountService", mock(AccountService.class));
+        ReflectionTestUtils.setField(checker, "_launchPermissionDao", mock(com.cloud.storage.dao.LaunchPermissionDao.class));
+        lenient().when(user.getType()).thenReturn(Account.Type.NORMAL);
+        lenient().doAnswer(i -> {
+            for (int entity = 3; entity < i.getArguments().length; entity++) {
+                Object controlled = i.getArguments()[entity];
+                if (controlled instanceof VirtualMachineTemplate || controlled instanceof Volume || controlled instanceof Snapshot) {
+                    checker.checkAccess((Account) i.getArgument(0), (ControlledEntity) controlled, i.getArgument(1));
+                }
+            }
+            return null;
+        }).when(accountManager).checkAccess(any(Account.class), any(), anyBoolean(), any(ControlledEntity[].class));
+    }
+
+    private VMTemplateVO templateOfAnotherAccount(long id) {
+        VMTemplateVO template = mock(VMTemplateVO.class);
+        lenient().when(template.getId()).thenReturn(id);
+        lenient().when(template.getAccountId()).thenReturn(ANOTHER_ACCOUNT);
+        lenient().when(template.isPublicTemplate()).thenReturn(false);
+        lenient().when(template.getFormat()).thenReturn(Storage.ImageFormat.QCOW2);
+        lenient().when(template.getHypervisorType()).thenReturn(Hypervisor.HypervisorType.KVM);
+        lenient().when(template.getTemplateType()).thenReturn(Storage.TemplateType.USER);
+        lenient().when(template.getUserDataId()).thenReturn(null);
+        lenient().when(templateDao.findById(id)).thenReturn(template);
+        lenient().when(templateDao.findByIdIncludingRemoved(id)).thenReturn(template);
+        return template;
+    }
+
+    /** Deploys as a User account from a template of another account that is not public, up to the allocation of the Instance. */
+    private RuntimeException deployAsAUser(DeployVMCmd cmd, long ownerOfTheDisk) throws Exception {
+        accessIsThatOfAUser(callerAccount);
+        lenient().when(callerAccount.getId()).thenReturn(accountId);
+        lenient().when(cmd.getOverrideDiskOfferingId()).thenReturn(null);
+        lenient().when(cmd.getRootDiskKmsKeyId()).thenReturn(null);
+        VMTemplateVO template = templateOfAnotherAccount(templateId);
+        lenient().when(accountService.getActiveAccountById(accountId)).thenReturn(callerAccount);
+        lenient().when(entityManager.findById(DataCenter.class, zoneId)).thenReturn(_dcMock);
+        ServiceOfferingVO offering = offeringWithRoot(serviceOfferingId, false, 41L, null);
+        rootDiskOffering(41L, 0L);
+        lenient().when(entityManager.findById(ServiceOffering.class, serviceOfferingId)).thenReturn(offering);
+        lenient().when(entityManager.findById(VirtualMachineTemplate.class, templateId)).thenReturn(template);
+        lenient().when(entityManager.findByIdIncludingRemoved(VirtualMachineTemplate.class, templateId)).thenReturn(template);
+        lenient().when(_dcMock.getId()).thenReturn(zoneId);
+        lenient().when(_dcMock.isLocalStorageEnabled()).thenReturn(true);
+        lenient().when(_dcMock.getNetworkType()).thenReturn(DataCenter.NetworkType.Basic);
+
+        lenient().when(volumeDataFactory.getVolume(volumeId)).thenReturn(volumeInfo);
+        lenient().when(volumeInfo.getAccountId()).thenReturn(ownerOfTheDisk);
+        lenient().doReturn(Volume.class).when(volumeInfo).getEntityType();
+        lenient().when(volumeInfo.getTemplateId()).thenReturn(templateId);
+        lenient().when(volumeInfo.getInstanceId()).thenReturn(null);
+        lenient().when(volumeInfo.getDataCenterId()).thenReturn(zoneId);
+        lenient().when(volumeInfo.getDataStore()).thenReturn(primaryDataStore);
+        lenient().when(primaryDataStore.getScope()).thenReturn(scopeMock);
+        lenient().when(scopeMock.getScopeType()).thenReturn(ScopeType.ZONE);
+        lenient().when(snapshotDaoMock.findById(snashotId)).thenReturn(snapshotMock);
+        lenient().when(snapshotMock.getAccountId()).thenReturn(ownerOfTheDisk);
+        lenient().doReturn(Snapshot.class).when(snapshotMock).getEntityType();
+        lenient().when(snapshotMock.getVolumeId()).thenReturn(volumeId);
+        lenient().when(snapshotMock.getState()).thenReturn(Snapshot.State.BackedUp);
+        VolumeVO source = mock(VolumeVO.class);
+        lenient().when(source.getSize()).thenReturn(20L * GiB_TO_BYTES);
+        lenient().when(volumeDaoMock.findByIdIncludingRemoved(volumeId)).thenReturn(source);
+        SnapshotDataFactory snapshots = mock(SnapshotDataFactory.class);
+        lenient().when(snapshots.getSnapshots(anyLong(), anyLong())).thenReturn(List.of(mock(SnapshotInfo.class)));
+        ReflectionTestUtils.setField(userVmManagerImpl, "snapshotDataFactory", snapshots);
+
+        VMTemplateZoneDao templateZones = mock(VMTemplateZoneDao.class);
+        lenient().when(templateZones.listByZoneTemplate(zoneId, templateId)).thenReturn(List.of(mock(VMTemplateZoneVO.class)));
+        ReflectionTestUtils.setField(userVmManagerImpl, "_templateZoneDao", templateZones);
+        ReflectionTestUtils.setField(userVmManagerImpl, "_dedicatedDao", mock(com.cloud.dc.dao.DedicatedResourceDao.class));
+        ReflectionTestUtils.setField(userVmManagerImpl, "kmsManager", mock(org.apache.cloudstack.kms.KMSManager.class));
+        lenient().when(primaryDataStoreDao.countPoolsByStatus(any())).thenReturn(1L);
+        NetworkVO network = mock(NetworkVO.class);
+        lenient().when(network.getId()).thenReturn(networkId);
+        lenient().when(network.getDataCenterId()).thenReturn(zoneId);
+        lenient().when(network.getUuid()).thenReturn("network-uuid");
+        lenient().doReturn(network).when(networkModel).getExclusiveGuestNetwork(zoneId);
+        lenient().when(_networkDao.findById(networkId)).thenReturn(network);
+        lenient().when(networkModel.areServicesSupportedInNetwork(anyLong(), any())).thenReturn(true);
+        lenient().doThrow(new CloudRuntimeException("the Instance is allocated")).when(userVmDao).getNextInSequence(Long.class, "id");
+
+        try (MockedConstruction<CheckedReservation> reservations = Mockito.mockConstruction(CheckedReservation.class)) {
+            return assertThrows(RuntimeException.class, () -> userVmManagerImpl.createVirtualMachine(cmd));
+        }
+    }
+
+    @Test
+    public void aUserDeploysFromTheirVolumeOrSnapshotOfATemplateThatIsNoLongerPublic() throws Exception {
+        assertEquals("the Instance is allocated", deployAsAUser(getDeployVMCmdFromVolume(), accountId).getMessage());
+        assertEquals("the Instance is allocated", deployAsAUser(getDeployVMCmdFromSnapshot(), accountId).getMessage());
+    }
+
+    @Test
+    public void aUserDoesNotDeployFromATemplateOfAnotherAccountThatIsNotPublic() throws Exception {
+        DeployVMCmd cmd = buildDeployVMCmd(null, null);
+        when(cmd.getTemplateId()).thenReturn(templateId);
+        when(cmd.isVolumeOrSnapshotProvided()).thenReturn(false);
+
+        RuntimeException refused = deployAsAUser(cmd, accountId);
+
+        assertTrue(refused.toString(), refused instanceof PermissionDeniedException);
+        assertTrue(refused.getMessage(), refused.getMessage().contains("does not have permission to launch instances from template"));
+    }
+
+    @Test
+    public void aUserDoesNotDeployFromAVolumeOrSnapshotOfAnotherAccount() throws Exception {
+        for (DeployVMCmd cmd : List.of(getDeployVMCmdFromVolume(), getDeployVMCmdFromSnapshot())) {
+            RuntimeException refused = deployAsAUser(cmd, ANOTHER_ACCOUNT);
+            assertTrue(refused.toString(), refused instanceof PermissionDeniedException);
+            assertEquals("Caller does not have permission to operate with provided resource.", refused.getMessage());
+        }
+    }
+
+    private RestoreVMCmd reinstallCmd(Long givenTemplateId) {
+        RestoreVMCmd cmd = mock(RestoreVMCmd.class);
+        when(cmd.getVmId()).thenReturn(vmId);
+        when(cmd.getTemplateId()).thenReturn(givenTemplateId);
+        when(cmd.getRootDiskOfferingId()).thenReturn(null);
+        when(cmd.getDetails()).thenReturn(new HashMap<>());
+        return cmd;
+    }
+
+    @Test
+    public void aReinstallPassesOnTheTemplateItIsGivenAlsoWhenItIsThatOfTheRootVolume() throws Exception {
+        accessIsThatOfAUser(callerAccount);
+        templateOfAnotherAccount(82L);
+        templateOfAnotherAccount(83L);
+        rootVolumeOfTemplate(82L);
+        doReturn(false).when(userVmManagerImpl).isVMPartOfAnyCKSCluster(userVmVoMock);
+
+        userVmManagerImpl.restoreVM(reinstallCmd(null));
+        verify(virtualMachineManager).restoreVirtualMachine(anyLong(), isNull(), isNull(), eq(false), any());
+        userVmManagerImpl.restoreVM(reinstallCmd(82L));
+        verify(virtualMachineManager).restoreVirtualMachine(anyLong(), eq(82L), isNull(), eq(false), any());
+        userVmManagerImpl.restoreVM(reinstallCmd(83L));
+        verify(virtualMachineManager).restoreVirtualMachine(anyLong(), eq(83L), isNull(), eq(false), any());
+    }
+
+    @Test
+    public void aReinstallNamingTheTemplateOfARootNeverCreatedReplacesTheRoot() throws Exception {
+        VolumeVO root = reinstallFixture(VirtualMachine.State.Stopped, Volume.State.Allocated);
+        when(root.getTemplateId()).thenReturn(82L);
+        templateOfAnotherAccount(82L);
+        when(templateDataStoreDao.findByTemplateZoneReady(82L, 1L)).thenReturn(mock(TemplateDataStoreVO.class));
+        accessIsThatOfAUser(accountMock);
+        Map<String, String> details = new HashMap<>(Map.of(VmDetailConstants.ROOT_DISK_SIZE, "60"));
+
+        CloudRuntimeException e = assertThrows(CloudRuntimeException.class,
+                () -> userVmManagerImpl.restoreVirtualMachine(accountMock, vmId, 82L, null, false, details));
+        assertEquals("the old root volume cannot go", e.getMessage());
+
+        verify(volumeApiService).validateDestroyVolume(eq(root), eq(accountMock), eq(true), anyBoolean());
+    }
+
+    @Test
+    public void aUserDoesNotReinstallFromAnotherTemplateThatIsNotPublic() throws Exception {
+        VolumeVO root = reinstallFixture(VirtualMachine.State.Stopped);
+        when(root.getTemplateId()).thenReturn(82L);
+        templateOfAnotherAccount(82L);
+        templateOfAnotherAccount(83L);
+        accessIsThatOfAUser(accountMock);
+
+        PermissionDeniedException refused = assertThrows(PermissionDeniedException.class,
+                () -> userVmManagerImpl.restoreVirtualMachine(accountMock, vmId, 83L, null, false, null));
+        assertTrue(refused.getMessage(), refused.getMessage().contains("does not have permission to launch instances from template"));
+        for (Long ofTheRoot : Arrays.asList(null, 82L)) {
+            CloudRuntimeException afterTheChecks = assertThrows(CloudRuntimeException.class,
+                    () -> userVmManagerImpl.restoreVirtualMachine(accountMock, vmId, ofTheRoot, null, false, null));
+            assertFalse(afterTheChecks.toString(), afterTheChecks instanceof PermissionDeniedException);
+        }
+    }
+
+    /** A template that is removed, its tags and details with it, and that was linked to user data 77 last. */
+    private VMTemplateVO removedTemplateLinkedToUserData(boolean userDataExists) {
+        VMTemplateVO template = mock(VMTemplateVO.class);
+        lenient().when(template.getId()).thenReturn(templateId);
+        lenient().when(template.getName()).thenReturn("gone");
+        lenient().when(template.getUserDataId()).thenReturn(77L);
+        lenient().when(template.getUserDataOverridePolicy()).thenReturn(UserData.UserDataOverridePolicy.APPEND);
+        lenient().when(templateDao.findById(templateId)).thenReturn(null);
+        UserDataVO linked = mock(UserDataVO.class);
+        lenient().when(linked.getUserData()).thenReturn("linked");
+        lenient().when(userDataDao.findById(77L)).thenReturn(userDataExists ? linked : null);
+        return template;
+    }
+
+    @Test
+    public void aDiskOfARemovedTemplateDeploysWithTheUserDataTheTemplateHadLastWhileItExists() {
+        assertEquals("linked", userVmManagerImpl.finalizeUserData(null, null, removedTemplateLinkedToUserData(true)));
+        VMTemplateVO withoutUserData = removedTemplateLinkedToUserData(false);
+        assertNull(userVmManagerImpl.finalizeUserData(null, null, withoutUserData));
+        assertEquals("the caller's own", "given", userVmManagerImpl.finalizeUserData("given", null, withoutUserData));
+
+        when(templateDao.findById(templateId)).thenReturn(withoutUserData);
+        CloudRuntimeException e = assertThrows("a template that exists", CloudRuntimeException.class,
+                () -> userVmManagerImpl.finalizeUserData(null, null, withoutUserData));
+        assertEquals("UserData linked to the template gone is not found", e.getMessage());
+    }
+
+    @Test
+    public void anInstanceOfARemovedTemplateIsAllocatedWithTheRootSizeOfItsOffering() throws Exception {
+        DeployVMCmd cmd = getDeployVMCmdFromSnapshot();
+        // the root disk offering fixes the size, which the deployment then checks against the template
+        deployAsAUser(cmd, accountId);
+        rootDiskOffering(41L, 30L * GiB_TO_BYTES);
+        lenient().when(templateDao.findById(templateId)).thenReturn(null);
+        lenient().doReturn(6170L).when(userVmDao).getNextInSequence(Long.class, "id");
+        lenient().doReturn("new-uuid").when(uuidMgr).generateUuid(any(), any());
+        UserVmManagerImpl.NewInstanceNames names = mock(UserVmManagerImpl.NewInstanceNames.class);
+        lenient().when(names.getName()).thenReturn("Web-1");
+        lenient().when(names.getHostName()).thenReturn("web-1");
+        lenient().doReturn(names).when(userVmManagerImpl).nameInstance(any(), any(), any(), any());
+        lenient().when(guestOSDao.findById(any())).thenReturn(mock(com.cloud.storage.GuestOSVO.class));
+        ReflectionTestUtils.setField(userVmManagerImpl, "_guestOSCategoryDao", mock(com.cloud.storage.dao.GuestOSCategoryDao.class));
+        lenient().doThrow(new CloudRuntimeException("the row of the Instance is written")).when(userVmDao).persist(any());
+
+        try (MockedConstruction<CheckedReservation> reservations = Mockito.mockConstruction(CheckedReservation.class)) {
+            CloudRuntimeException e = assertThrows(CloudRuntimeException.class, () -> userVmManagerImpl.createVirtualMachine(cmd));
+            assertEquals("the row of the Instance is written", e.getMessage());
+        }
+    }
+
+    /** A stopped Instance reinstalled from template 83, whose offering is 21 at first and 22 once its row is locked. */
+    private CloudRuntimeException reinstallWhileTheOfferingChanges(VirtualMachine.State state) throws Exception {
+        VolumeVO root = reinstallFixture(state);
+        lenient().when(root.getState()).thenReturn(Volume.State.Ready);
+        doNothing().when(volumeApiService).validateDestroyVolume(eq(root), any(), anyBoolean(), anyBoolean());
+        VMTemplateVO template = mock(VMTemplateVO.class);
+        lenient().when(template.getId()).thenReturn(83L);
+        lenient().when(template.getFormat()).thenReturn(Storage.ImageFormat.QCOW2);
+        lenient().when(templateDao.findById(83L)).thenReturn(template);
+        when(templateDataStoreDao.findByTemplateZoneReady(83L, 1L)).thenReturn(mock(TemplateDataStoreVO.class));
+        when(diskGpuImageDao.ofTemplate(83L)).thenReturn("image-2");
+        when(userVmVoMock.getServiceOfferingId()).thenReturn(21L);
+        lenient().when(_serviceOfferingDao.findByIdIncludingRemoved(vmId, 21L)).thenReturn(mock(ServiceOfferingVO.class, "before"));
+        lenient().when(_serviceOfferingDao.findByIdIncludingRemoved(vmId, 22L)).thenReturn(mock(ServiceOfferingVO.class, "after"));
+        VMInstanceVO locked = mock(VMInstanceVO.class);
+        lenient().when(locked.getId()).thenReturn(vmId);
+        lenient().when(locked.getServiceOfferingId()).thenReturn(22L);
+        VMInstanceDao vmInstanceDao = mock(VMInstanceDao.class);
+        ReflectionTestUtils.setField(userVmManagerImpl, "_vmInstanceDao", vmInstanceDao);
+        lenient().when(vmInstanceDao.lockRow(vmId, true)).thenReturn(locked);
+        lenient().when(volumeOrchestrationService.allocateDuplicateVolume(any(), any(), any())).thenThrow(new CloudRuntimeException("the new root volume is allocated"));
+        return assertThrows(CloudRuntimeException.class, () -> userVmManagerImpl.restoreVirtualMachine(accountMock, vmId, 83L, null, false, null));
+    }
+
+    @Test
+    public void aReinstallChecksTheImageAgainstTheOfferingOfTheLockedRowBeforeItAllocatesTheRoot() throws Exception {
+        assertEquals("the new root volume is allocated", reinstallWhileTheOfferingChanges(VirtualMachine.State.Stopped).getMessage());
+
+        VMInstanceDao vmInstanceDao = (VMInstanceDao) ReflectionTestUtils.getField(userVmManagerImpl, "_vmInstanceDao");
+        InOrder order = Mockito.inOrder(vmInstanceDao, _serviceOfferingDao, userVmManagerImpl, volumeOrchestrationService);
+        order.verify(vmInstanceDao).lockRow(vmId, true);
+        order.verify(_serviceOfferingDao).findByIdIncludingRemoved(vmId, 22L);
+        order.verify(userVmManagerImpl).checkGpuImage(eq("image-2"), any(), argThat(offering -> "after".equals(String.valueOf(offering))));
+        order.verify(volumeOrchestrationService).allocateDuplicateVolume(any(), any(), eq(83L));
+    }
+
+    @Test
+    public void aReinstallRefusedOnTheLockedRowAllocatesNothingAndKeepsTheOldRoot() throws Exception {
+        lenient().doThrow(new InvalidParameterValueException("refused by the image rule")).when(userVmManagerImpl)
+                .checkGpuImage(eq("image-2"), any(), argThat(offering -> "after".equals(String.valueOf(offering))));
+
+        assertEquals("refused by the image rule", reinstallWhileTheOfferingChanges(VirtualMachine.State.Running).getMessage());
+
+        verify(virtualMachineManager).stop("reinstalled-vm");
+        verify(volumeOrchestrationService, never()).allocateDuplicateVolume(any(), any(), any());
+        verify(volumeDaoMock, never()).detachVolume(anyLong());
+        verify(volumeDaoMock, never()).attachVolume(anyLong(), anyLong(), anyLong());
+        verify(virtualMachineManager, never()).start(any(), any());
+    }
+
+    private void assertOfferingIsNotChangedOnceLocked(VirtualMachine.State state, ServiceOfferingVO current, String refusal) {
+        long currentId = current.getId();
+        VMInstanceDao vmInstanceDao = (VMInstanceDao) ReflectionTestUtils.getField(userVmManagerImpl, "_vmInstanceDao");
+        VMInstanceVO locked = mock(VMInstanceVO.class);
+        lenient().when(locked.getId()).thenReturn(OFFERING_CHANGE_VM_ID);
+        lenient().when(locked.getType()).thenReturn(VirtualMachine.Type.User);
+        lenient().when(locked.getState()).thenReturn(state);
+        lenient().when(locked.getServiceOfferingId()).thenReturn(currentId);
+        when(vmInstanceDao.lockRow(OFFERING_CHANGE_VM_ID, true)).thenAnswer(i -> {
+            when(_serviceOfferingDao.findByIdIncludingRemoved(OFFERING_CHANGE_VM_ID, currentId)).thenReturn(current);
+            return locked;
+        });
+
+        InvalidParameterValueException e = assertThrows(InvalidParameterValueException.class,
+                () -> userVmManagerImpl.upgradeVirtualMachine(OFFERING_CHANGE_VM_ID, 22L, new HashMap<>()));
+
+        assertTrue(e.getMessage(), e.getMessage().contains(refusal));
+        verify(volumeApiService, never()).assignDiskOfferingKeepingSize(any(), any());
+        verify(volumeApiService, never()).informStorageOfDiskOfferingChange(any(), any());
+        verify(virtualMachineManager, never()).upgradeVmDb(anyLong(), any(), any());
+        verify(resourceLimitMgr, never()).updateVmResourceCountForServiceOfferingChange(anyLong(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    public void theOfferingOfAnInstanceThatIsNoLongerStoppedIsNotChanged() {
+        instanceWithRootOf("image-1");
+        ServiceOfferingVO current = _serviceOfferingDao.findById(21L);
+        for (VirtualMachine.State state : List.of(VirtualMachine.State.Starting, VirtualMachine.State.Running, VirtualMachine.State.Migrating)) {
+            assertOfferingIsNotChangedOnceLocked(state, current, "no longer stopped");
+        }
+    }
+
+    @Test
+    public void anOfferingChangedMeanwhileIsNotChangedAgain() {
+        instanceWithRootOf("image-1");
+        assertOfferingIsNotChangedOnceLocked(VirtualMachine.State.Stopped, offeringWithRoot(23L, false, 41L, null), "changed meanwhile");
+    }
+
+    @Test
+    public void aCustomOfferingResizedMeanwhileIsNotChanged() {
+        instanceWithRootOf("image-1");
+        ServiceOfferingVO resized = offeringWithRoot(21L, false, 41L, null);
+        lenient().when(resized.getRamSize()).thenReturn(8192);
+        assertOfferingIsNotChangedOnceLocked(VirtualMachine.State.Stopped, resized, "changed meanwhile");
+    }
+
+    private static final long CUSTOM_OFFERING = 77L;
+
+    /** The custom offering with the vCPUs, speed and memory that the details of the Instance in the table give it. */
+    private ServiceOfferingVO customOfferingWith(InstanceDetailTable table) {
+        ServiceOfferingVO offering = mock(ServiceOfferingVO.class);
+        lenient().when(offering.getId()).thenReturn(CUSTOM_OFFERING);
+        lenient().when(offering.isDynamic()).thenReturn(true);
+        lenient().when(offering.getVgpuProfileId()).thenReturn(null);
+        lenient().when(offering.getCpu()).thenReturn(table == null ? null : Integer.valueOf(table.get(vmId, "cpuNumber")));
+        lenient().when(offering.getSpeed()).thenReturn(table == null ? null : Integer.valueOf(table.get(vmId, "cpuSpeed")));
+        lenient().when(offering.getRamSize()).thenReturn(table == null ? null : Integer.valueOf(table.get(vmId, "memory")));
+        return offering;
+    }
+
+    private InstanceDetailTable customInstance() {
+        InstanceDetailTable table = new InstanceDetailTable();
+        table.put(vmId, "cpuNumber", "4", true);
+        table.put(vmId, "cpuSpeed", "2000", true);
+        table.put(vmId, "memory", "4096", true);
+        table.put(vmId, "keyboard", "de", true);
+        table.put(vmId, "hidden", "h", false);
+        return table;
+    }
+
+    private static Map<String, String> sizedDetails(String cpu, String speed, String memory, String... others) {
+        Map<String, String> details = new HashMap<>(Map.of("cpuNumber", cpu, "cpuSpeed", speed, "memory", memory));
+        for (int i = 0; i < others.length; i += 2) {
+            details.put(others[i], others[i + 1]);
+        }
+        return details;
+    }
+
+    private java.util.function.Consumer<VMInstanceVO> changedOnTheLockedRow = row -> { };
+
+    /** Updates an Instance on the custom offering that is in the first state when it is read and in the second once its row is locked. */
+    private VMInstanceDao updateCustomInstance(InstanceDetailTable table, Map<String, String> details, boolean cleanup, VirtualMachine.State read,
+            VirtualMachine.State locked, Runnable beforeTheLock) throws Exception {
+        lenient().when(userVmVoMock.getServiceOfferingId()).thenReturn(CUSTOM_OFFERING);
+        lenient().when(userVmVoMock.getState()).thenReturn(read);
+        lenient().when(userVmVoMock.getType()).thenReturn(VirtualMachine.Type.User);
+        lenient().when(userVmVoMock.getDomainId()).thenReturn(1L);
+        lenient().when(userVmVoMock.getAccountId()).thenReturn(2L);
+        lenient().when(accountDao.findById(2L)).thenReturn(callerAccount);
+        lenient().when(callerAccount.getAccountId()).thenReturn(2L);
+        ServiceOfferingVO unsized = customOfferingWith(null);
+        lenient().when(_serviceOfferingDao.findById(CUSTOM_OFFERING)).thenReturn(unsized);
+        lenient().when(_serviceOfferingDao.findByIdIncludingRemoved(vmId, CUSTOM_OFFERING)).thenAnswer(i -> customOfferingWith(table));
+        VMInstanceVO row = mock(VMInstanceVO.class);
+        lenient().when(row.getId()).thenReturn(vmId);
+        lenient().when(row.getState()).thenReturn(locked);
+        lenient().when(row.getServiceOfferingId()).thenReturn(CUSTOM_OFFERING);
+        long readTemplateId = userVmVoMock.getTemplateId();
+        boolean readDisplay = userVmVoMock.isDisplay();
+        lenient().when(row.getAccountId()).thenReturn(2L);
+        lenient().when(row.getTemplateId()).thenReturn(readTemplateId);
+        lenient().when(row.isDisplay()).thenReturn(readDisplay);
+        changedOnTheLockedRow.accept(row);
+        VMInstanceDao vmInstanceDao = mock(VMInstanceDao.class);
+        lenient().when(vmInstanceDao.lockRow(vmId, true)).thenAnswer(i -> {
+            beforeTheLock.run();
+            return row;
+        });
+        ReflectionTestUtils.setField(userVmManagerImpl, "_vmInstanceDao", vmInstanceDao);
+        try (MockedStatic<Transaction> transaction = mockStatic(Transaction.class)) {
+            transaction.when(() -> Transaction.execute(any(com.cloud.utils.db.TransactionCallback.class)))
+                    .thenAnswer(i -> ((com.cloud.utils.db.TransactionCallback<?>) i.getArgument(0)).doInTransaction(null));
+            updateDetailsAs(Account.Type.NORMAL, table, details, cleanup);
+        }
+        return vmInstanceDao;
+    }
+
+    private static void assertSize(InstanceDetailTable table, String cpu, String speed, String memory) {
+        assertEquals(List.of(cpu, speed, memory), List.of(table.get(vmId, "cpuNumber"), table.get(vmId, "cpuSpeed"), table.get(vmId, "memory")));
+    }
+
+    private void verifyNothingIsCounted() {
+        verify(resourceLimitMgr, never()).incrementVmCpuResourceCount(anyLong(), any(), any(), any(), any());
+        verify(resourceLimitMgr, never()).decrementVmCpuResourceCount(anyLong(), any(), any(), any(), any());
+        verify(resourceLimitMgr, never()).incrementVmMemoryResourceCount(anyLong(), any(), any(), any(), any());
+        verify(resourceLimitMgr, never()).decrementVmMemoryResourceCount(anyLong(), any(), any(), any(), any());
+    }
+
+    @Test
+    public void theSizeOfAnInstanceIsNotChangedUnlessItIsStopped() {
+        for (VirtualMachine.State state : List.of(VirtualMachine.State.Running, VirtualMachine.State.Starting, VirtualMachine.State.Stopping, VirtualMachine.State.Migrating)) {
+            for (VirtualMachine.State read : List.of(state, VirtualMachine.State.Stopped)) {
+                for (Map<String, String> details : List.of(sizedDetails("64", "2000", "4096"), sizedDetails("4", "3000", "4096"), sizedDetails("4", "2000", "8192", "keyboard", "us"))) {
+                    InstanceDetailTable table = customInstance();
+                    InvalidParameterValueException e = assertThrows(InvalidParameterValueException.class,
+                            () -> updateCustomInstance(table, details, false, read, state, () -> { }));
+                    assertTrue(e.getMessage(), e.getMessage().contains("only while the Instance is stopped"));
+                    assertSize(table, "4", "2000", "4096");
+                    assertEquals("nothing at all is written", "de", table.get(vmId, "keyboard"));
+                }
+            }
+        }
+        verifyNothingIsCounted();
+    }
+
+    @Test
+    public void theSizeOfAStoppedInstanceIsChangedOnItsLockedRow() throws Exception {
+        InstanceDetailTable table = customInstance();
+        Mockito.clearInvocations(_serviceOfferingDao);
+
+        VMInstanceDao vmInstanceDao = updateCustomInstance(table, sizedDetails("8", "2000", "2048", "keyboard", "us", "new", "x"), false,
+                VirtualMachine.State.Stopped, VirtualMachine.State.Stopped, () -> { });
+
+        assertSize(table, "8", "2000", "2048");
+        assertEquals("us", table.get(vmId, "keyboard"));
+        assertEquals("x", table.get(vmId, "new"));
+        assertEquals("h", table.get(vmId, "hidden"));
+        assertFalse(detailOf(table, "hidden").isDisplay());
+        InOrder order = Mockito.inOrder(vmInstanceDao, _serviceOfferingDao, table.detailsDao, resourceLimitMgr);
+        order.verify(vmInstanceDao).lockRow(vmId, true);
+        order.verify(_serviceOfferingDao).findByIdIncludingRemoved(vmId, CUSTOM_OFFERING);
+        order.verify(table.detailsDao).addDetail(vmId, "cpuNumber", "8", true);
+        order.verify(resourceLimitMgr).incrementVmCpuResourceCount(eq(2L), any(), any(), any(), eq(4L));
+        order.verify(resourceLimitMgr).decrementVmMemoryResourceCount(eq(2L), any(), any(), any(), eq(2048L));
+    }
+
+    @Test
+    public void aSizeChangedMeanwhileIsNotOverwritten() {
+        InstanceDetailTable table = customInstance();
+        InvalidParameterValueException e = assertThrows(InvalidParameterValueException.class,
+                () -> updateCustomInstance(table, sizedDetails("8", "2000", "4096"), false, VirtualMachine.State.Stopped, VirtualMachine.State.Stopped,
+                        () -> table.detailsDao.addDetail(vmId, "cpuNumber", "2", true)));
+        assertTrue(e.getMessage(), e.getMessage().contains("changed meanwhile"));
+        assertSize(table, "2", "2000", "4096");
+        verifyNothingIsCounted();
+    }
+
+    @Test
+    public void otherDetailsChangeInAnyStateWithoutTheLockAndWithoutWritingTheSize() throws Exception {
+        for (VirtualMachine.State state : List.of(VirtualMachine.State.Running, VirtualMachine.State.Starting, VirtualMachine.State.Stopped)) {
+            InstanceDetailTable table = customInstance();
+
+            VMInstanceDao vmInstanceDao = updateCustomInstance(table, sizedDetails("4", "2000", "4096", "new", "x"), false, state, state, () -> { });
+
+            assertSize(table, "4", "2000", "4096");
+            assertEquals("x", table.get(vmId, "new"));
+            assertNull("a detail left out goes", table.get(vmId, "keyboard"));
+            assertEquals("h", table.get(vmId, "hidden"));
+            verify(vmInstanceDao, never()).lockRow(anyLong(), any());
+            for (String name : List.of("cpuNumber", "cpuSpeed", "memory")) {
+                verify(table.detailsDao, never()).addDetail(eq(vmId), eq(name), anyString(), anyBoolean());
+                verify(table.detailsDao, never()).removeDetail(vmId, name);
+            }
+            verify(table.detailsDao, never()).saveDetails(anyList());
+        }
+        verifyNothingIsCounted();
+    }
+
+    @Test
+    public void aNameTheDatabaseTakesForThatOfASizeDetailIsRefused() {
+        for (String name : List.of("CPUNumber", "cpuNumber ", "cpuN\u00famber", "MEMORY")) {
+            InstanceDetailTable table = customInstance();
+            assertThrows(name, InvalidParameterValueException.class, () -> updateCustomInstance(table, sizedDetails("4", "2000", "4096", name, "64"), false,
+                    VirtualMachine.State.Running, VirtualMachine.State.Running, () -> { }));
+            assertSize(table, "4", "2000", "4096");
+        }
+    }
+
+    @Test
+    public void aCleanupOfDetailsKeepsTheSizeOfAnInstanceOnACustomOffering() throws Exception {
+        InstanceDetailTable table = customInstance();
+        updateCustomInstance(table, new HashMap<>(), true, VirtualMachine.State.Stopped, VirtualMachine.State.Stopped, () -> { });
+        assertSize(table, "4", "2000", "4096");
+        assertNull(table.get(vmId, "keyboard"));
+    }
+
+    /** Instance 1 as a row of the detail table: what the DAO loads and saves of it goes to the table, and its vCPUs become 8 after each load. */
+    private UserVmVO instanceResizedAfterItsDetailsAreLoaded(InstanceDetailTable table) {
+        UserVmVO vm = mock(UserVmVO.class, Mockito.CALLS_REAL_METHODS);
+        lenient().doReturn(vmId).when(vm).getId();
+        lenient().doReturn(VirtualMachine.State.Stopped).when(vm).getState();
+        lenient().when(userVmDao.findById(vmId)).thenReturn(vm);
+        lenient().doAnswer(i -> {
+            table.userVmDao.loadDetails(vm);
+            table.detailsDao.addDetail(vmId, "cpuNumber", "8", true);
+            return null;
+        }).when(userVmDao).loadDetails(vm);
+        lenient().doAnswer(i -> {
+            table.userVmDao.saveDetails((UserVmVO) i.getArgument(0));
+            return null;
+        }).when(userVmDao).saveDetails(any(UserVmVO.class));
+        lenient().doAnswer(i -> {
+            table.userVmDao.saveDetailsOfNewInstance(i.getArgument(0), i.getArgument(1));
+            return null;
+        }).when(userVmDao).saveDetailsOfNewInstance(any(UserVmVO.class), anyList());
+        ReflectionTestUtils.setField(userVmManagerImpl, "vmInstanceDetailsDao", table.detailsDao);
+        return vm;
+    }
+
+    private void withDatabaseTransactions(Runnable action) {
+        try (MockedStatic<com.cloud.utils.db.TransactionLegacy> txn = mockStatic(com.cloud.utils.db.TransactionLegacy.class)) {
+            txn.when(com.cloud.utils.db.TransactionLegacy::currentTxn).thenReturn(mock(com.cloud.utils.db.TransactionLegacy.class));
+            action.run();
+        }
+    }
+
+    @Test
+    public void anSshKeyResetKeepsASizeChangedMeanwhile() throws Exception {
+        InstanceDetailTable table = customInstance();
+        instanceResizedAfterItsDetailsAreLoaded(table);
+        when(templateDao.findByIdIncludingRemoved(any())).thenReturn(mock(VMTemplateVO.class));
+        NicVO nic = mock(NicVO.class);
+        when(networkModel.getDefaultNic(vmId)).thenReturn(nic);
+        when(_networkDao.findById(anyLong())).thenReturn(networkMock);
+        UserDataServiceProvider element = mock(UserDataServiceProvider.class);
+        when(_networkMgr.getSSHKeyResetProvider(any())).thenReturn(element);
+        when(element.saveSSHKey(any(), any(), any(), any())).thenReturn(true);
+
+        withDatabaseTransactions(() -> assertTrue(ReflectionTestUtils.<Boolean>invokeMethod(userVmManagerImpl, "resetVMSSHKeyInternal", vmId, "ssh-rsa new", "mine")));
+
+        assertEquals("ssh-rsa new", table.get(vmId, VmDetailConstants.SSH_PUBLIC_KEY));
+        assertSize(table, "8", "2000", "4096");
+    }
+
+    @Test
+    public void aPasswordResetKeepsASizeChangedMeanwhile() {
+        InstanceDetailTable table = customInstance();
+        table.put(vmId, VmDetailConstants.SSH_PUBLIC_KEY, "ssh-rsa key", true);
+        UserVmVO vm = instanceResizedAfterItsDetailsAreLoaded(table);
+        userVmDao.loadDetails(vm);
+        try (MockedStatic<com.cloud.utils.crypt.RSAHelper> rsa = mockStatic(com.cloud.utils.crypt.RSAHelper.class)) {
+            rsa.when(() -> com.cloud.utils.crypt.RSAHelper.encryptWithSSHPublicKey(anyString(), anyString())).thenReturn("encrypted");
+            withDatabaseTransactions(() -> ReflectionTestUtils.invokeMethod(userVmManagerImpl, "encryptAndStorePassword", vm, "secret"));
+        }
+        assertEquals("encrypted", table.get(vmId, VmDetailConstants.ENCRYPTED_PASSWORD));
+        assertSize(table, "8", "2000", "4096");
+    }
+
+    @Test
+    public void theRootDiskControllerSavedAtAStartKeepsASizeChangedMeanwhile() {
+        InstanceDetailTable table = customInstance();
+        UserVmVO vm = instanceResizedAfterItsDetailsAreLoaded(table);
+        userVmDao.loadDetails(vm);
+        withDatabaseTransactions(() -> userVmManagerImpl.persistDeviceBusInfo(vm, "virtio"));
+        assertEquals("virtio", table.get(vmId, VmDetailConstants.ROOT_DISK_CONTROLLER));
+        assertSize(table, "8", "2000", "4096");
+    }
+
+    @Test
+    public void aRootAdminsRepairAndTheCreationWriteTheSize() throws Exception {
+        InstanceDetailTable table = new InstanceDetailTable();
+        instanceResizedAfterItsDetailsAreLoaded(table);
+        when(userVmDao.getNextInSequence(Long.class, "id")).thenReturn(vmId);
+        lenient().when(uuidMgr.generateUuid(any(), any())).thenReturn("new-uuid");
+        when(guestOSDao.findById(any())).thenReturn(mock(GuestOSVO.class));
+        ReflectionTestUtils.setField(userVmManagerImpl, "_guestOSCategoryDao", mock(com.cloud.storage.dao.GuestOSCategoryDao.class));
+        lenient().doReturn(false).when(userVmManagerImpl).checkIfDynamicScalingCanBeEnabled(any(), any(), any(), any());
+        VMTemplateVO template = mock(VMTemplateVO.class);
+        when(template.getFormat()).thenReturn(Storage.ImageFormat.QCOW2);
+        ServiceOfferingVO offering = customOfferingWith(null);
+        DataCenter zone = mock(DataCenter.class);
+        com.cloud.host.Host host = mock(com.cloud.host.Host.class);
+        try (MockedStatic<Transaction> transaction = mockStatic(Transaction.class)) {
+            transaction.when(() -> Transaction.execute(any(TransactionCallbackWithException.class)))
+                    .thenAnswer(i -> ((TransactionCallbackWithException<?, ?>) i.getArgument(0)).doInTransaction(null));
+            try (MockedStatic<com.cloud.utils.db.TransactionLegacy> txn = mockStatic(com.cloud.utils.db.TransactionLegacy.class)) {
+                txn.when(com.cloud.utils.db.TransactionLegacy::currentTxn).thenReturn(mock(com.cloud.utils.db.TransactionLegacy.class));
+                userVmManagerImpl.importVM(zone, host, template, "i-2-1-VM", "web", account, null, callerAccount, true, null, 2L, 3L, offering, null, 1L, null,
+                        Hypervisor.HypervisorType.KVM, sizedDetails("4", "2000", "4096"), VirtualMachine.PowerState.PowerOff, null);
+            }
+        }
+        assertSize(table, "4", "2000", "4096");
+        verify(userVmDao).saveDetailsOfNewInstance(any(UserVmVO.class), anyList());
+
+        table.detailsDao.addDetail(vmId, "cpuNumber", "16", true);
+        assertSize(table, "16", "2000", "4096");
+        table.detailsDao.removeDetail(vmId, "cpuNumber");
+        assertNull(table.get(vmId, "cpuNumber"));
+    }
+
+    private static final List<String> NAMES_THE_DATABASE_TAKES_FOR_OTHERS = List.of("cpuNumb\u00e9r", "mem\u00f3ry", "cpuNumber ", "CPUNUMBER", "ssh.name.pref\u00edx",
+            "guest.hostname ", "restartinprogr\u00e9ss", "rootdisksiz\u00e9", "k\u00e9yboard", "keyboard ", " keyboard", "");
+
+    private static void assertNamesRefused(org.junit.function.ThrowingRunnable[] calls, String name) {
+        for (org.junit.function.ThrowingRunnable call : calls) {
+            InvalidParameterValueException e = assertThrows(name, InvalidParameterValueException.class, call);
+            assertTrue(e.getMessage(), e.getMessage().contains("[" + name + "]"));
+        }
+    }
+
+    @Test
+    public void everyEntryPointRefusesANameTheDatabaseTakesForAnother() throws Exception {
+        for (String name : NAMES_THE_DATABASE_TAKES_FOR_OTHERS) {
+            Map<String, String> details = new HashMap<>(Map.of("cpuNumber", "64", "cpuSpeed", "2000", "memory", "4096", name, "64"));
+            DeployVMCmd deploy = mock(DeployVMCmd.class);
+            lenient().when(deploy.getDetails()).thenReturn(details);
+            UpgradeVMCmd upgrade = mock(UpgradeVMCmd.class);
+            lenient().when(upgrade.getDetails()).thenReturn(details);
+            ScaleVMCmd scale = mock(ScaleVMCmd.class);
+            lenient().when(scale.getDetails()).thenReturn(details);
+            RestoreVMCmd reinstall = mock(RestoreVMCmd.class);
+            lenient().when(reinstall.getDetails()).thenReturn(details);
+            assertNamesRefused(new org.junit.function.ThrowingRunnable[] {() -> userVmManagerImpl.createVirtualMachine(deploy),
+                    () -> userVmManagerImpl.upgradeVirtualMachine(upgrade), () -> userVmManagerImpl.upgradeVirtualMachine(scale),
+                    () -> userVmManagerImpl.restoreVM(reinstall)}, name);
+
+            InstanceDetailTable table = customInstance();
+            table.put(vmId, VmDetailConstants.SSH_NAME_PREFIX, "admin", false);
+            table.put(vmId, VmDetailConstants.RESTART_IN_PROGRESS, "job:7", false);
+            List<String> before = table.names(vmId);
+            assertNamesRefused(new org.junit.function.ThrowingRunnable[] {() -> updateCustomInstance(table, sizedDetails("4", "2000", "4096", name, "x"), false,
+                    VirtualMachine.State.Running, VirtualMachine.State.Running, () -> { })}, name);
+            assertEquals(before, table.names(vmId));
+            assertSize(table, "4", "2000", "4096");
+        }
+    }
+
+    @Test
+    public void aCreationRefusesANameTheDatabaseTakesForAnotherWhereverItComesFrom() {
+        ServiceOfferingVO offering = customOfferingWith(null);
+        VMTemplateVO template = mock(VMTemplateVO.class);
+        lenient().when(template.getFormat()).thenReturn(Storage.ImageFormat.QCOW2);
+        lenient().when(userVmDao.getNextInSequence(Long.class, "id")).thenReturn(vmId);
+        lenient().doReturn(false).when(userVmManagerImpl).checkIfDynamicScalingCanBeEnabled(any(), any(), any(), any());
+        try (MockedStatic<Transaction> transaction = mockStatic(Transaction.class)) {
+            transaction.when(() -> Transaction.execute(any(TransactionCallbackWithException.class)))
+                    .thenAnswer(i -> ((TransactionCallbackWithException<?, ?>) i.getArgument(0)).doInTransaction(null));
+            for (String name : NAMES_THE_DATABASE_TAKES_FOR_OTHERS) {
+                assertNamesRefused(new org.junit.function.ThrowingRunnable[] {() -> userVmManagerImpl.importVM(mock(DataCenter.class), mock(com.cloud.host.Host.class), template,
+                        "i-2-1-VM", "web", account, null, callerAccount, true, null, 2L, 3L, offering, null, 1L, null, Hypervisor.HypervisorType.KVM,
+                        sizedDetails("4", "2000", "4096", name, "64"), VirtualMachine.PowerState.PowerOff, null)}, name);
+            }
+        }
+        verify(userVmDao, never()).persist(any());
+    }
+
+    @Test
+    public void aTemplateGivesAnInstanceNeitherItsSizeNorANameTheDatabaseTakesForAnother() {
+        assertEquals(Map.of("rootDiskController", "virtio"), UserVmManagerImpl.detailsTakenFromTemplate(Map.of("rootDiskController", "virtio", "cpuNumber", "64",
+                "MEMORY", "1", "cpuNumb\u00e9r", "64", "ssh.name.pref\u00edx", "x", "keyboard ", "us")));
+    }
+
+    @Test
+    public void anExtraConfigOfVmwareIsNoWayAround() {
+        doReturn(true).when(userVmManagerImpl).isValidXenOrVmwareConfiguration(any(), any());
+        UserVmVO vm = mock(UserVmVO.class);
+        for (String name : List.of("MEMORY", "memory", "restartinprogress", "ssh.name.prefix", "")) {
+            assertThrows(name, InvalidParameterValueException.class, () -> userVmManagerImpl.persistExtraConfigVmware(name + "=64", vm));
+        }
+        verify(vmInstanceDetailsDao, never()).addDetail(anyLong(), anyString(), anyString(), anyBoolean());
+    }
+
+    private InstanceDetailTable instanceWithLookAlikes() {
+        InstanceDetailTable table = customInstance();
+        table.put(vmId, "cpuNumb\u00e9r", "4", true);
+        table.put(vmId, "mem\u00f3ry", "4096", true);
+        table.put(vmId, "CPUSPEED", "1", true);
+        table.put(vmId, "k\u00e9yboard", "fr", true);
+        return table;
+    }
+
+    @Test
+    public void anUpdateThatLeavesOutPlantedLookAlikesTouchesNoSizeRow() throws Exception {
+        InstanceDetailTable table = instanceWithLookAlikes();
+
+        updateCustomInstance(table, sizedDetails("4", "2000", "4096", "keyboard", "us"), false, VirtualMachine.State.Running, VirtualMachine.State.Running, () -> { });
+
+        assertSize(table, "4", "2000", "4096");
+        assertEquals("4", table.get(vmId, "cpuNumb\u00e9r"));
+        assertEquals("4096", table.get(vmId, "mem\u00f3ry"));
+        assertEquals("1", table.get(vmId, "CPUSPEED"));
+        assertNull("the one left out", table.get(vmId, "k\u00e9yboard"));
+        assertEquals("not the one it is taken for", "us", table.get(vmId, "keyboard"));
+        assertEquals("h", table.get(vmId, "hidden"));
+    }
+
+    @Test
+    public void aCleanupRemovesOnlyTheRowsItNames() throws Exception {
+        InstanceDetailTable table = instanceWithLookAlikes();
+        table.put(vmId, "hidd\u00e9n", "shown", true);
+
+        updateCustomInstance(table, new HashMap<>(), true, VirtualMachine.State.Running, VirtualMachine.State.Running, () -> { });
+
+        assertSize(table, "4", "2000", "4096");
+        assertEquals("h", table.get(vmId, "hidden"));
+        assertNull(table.get(vmId, "hidd\u00e9n"));
+        assertNull(table.get(vmId, "keyboard"));
+    }
+
+    @Test
+    public void aSizeChangeLeavesOneRowOfEachSizeItWrites() throws Exception {
+        InstanceDetailTable table = instanceWithLookAlikes();
+
+        updateCustomInstance(table, sizedDetails("8", "2000", "8192", "keyboard", "us"), false, VirtualMachine.State.Stopped, VirtualMachine.State.Stopped, () -> { });
+
+        assertSize(table, "8", "2000", "8192");
+        assertNull(table.get(vmId, "cpuNumb\u00e9r"));
+        assertNull(table.get(vmId, "mem\u00f3ry"));
+    }
+
+    @Test
+    public void aNameThatDiffersInCaseWritesTheStoredDetail() throws Exception {
+        InstanceDetailTable table = customInstance();
+        updateCustomInstance(table, sizedDetails("4", "2000", "4096", "KeyBoard", "us"), false, VirtualMachine.State.Running, VirtualMachine.State.Running, () -> { });
+        assertEquals("us", table.get(vmId, "keyboard"));
+        assertNull(table.get(vmId, "KeyBoard"));
+    }
+
+    @Test
+    public void theDetailDaoReplacesAndRemovesOnlyRowsOfTheNameItIsGiven() {
+        InstanceDetailTable table = new InstanceDetailTable();
+        table.put(vmId, "ssh.name.prefix", "admin", false);
+        table.put(vmId, "ssh.name.pref\u00edx", "x", true);
+
+        table.detailsDao.addDetail(vmId, "ssh.name.pref\u00edx", "y", true);
+        assertEquals("admin", table.get(vmId, "ssh.name.prefix"));
+        assertEquals("y", table.get(vmId, "ssh.name.pref\u00edx"));
+        table.detailsDao.removeDetail(vmId, "ssh.name.pref\u00edx");
+        assertEquals(List.of("ssh.name.prefix"), table.names(vmId));
+        table.detailsDao.removeDetail(vmId, "ssh.name.prefix ");
+        assertEquals(List.of("ssh.name.prefix"), table.names(vmId));
+        table.detailsDao.addDetail(vmId, "SSH.name.prefix", "z", true);
+        assertEquals("of another case it is the same", List.of("SSH.name.prefix"), table.names(vmId));
+        table.detailsDao.removeDetail(vmId, "ssh.name.prefix");
+        assertTrue(table.names(vmId).isEmpty());
+    }
+
+    private static String nameOf(VMInstanceDetailVO detail) {
+        return detail == null ? null : detail.getName();
+    }
+
+    private static List<String> namesOf(List<VMInstanceDetailVO> details) {
+        return details.stream().map(VMInstanceDetailVO::getName).collect(java.util.stream.Collectors.toList());
+    }
+
+    private static void assertRead(InstanceDetailTable table, String name, String expected) {
+        List<String> found = expected == null ? List.of() : List.of(expected);
+        String value = expected == null ? null : table.get(vmId, expected);
+        assertEquals(expected, nameOf(table.detailsDao.findDetail(vmId, name)));
+        assertEquals(found, namesOf(table.detailsDao.findDetails(vmId, name)));
+        assertEquals(found, namesOf(table.detailsDao.findDetails(name)));
+        assertEquals(found, namesOf(table.detailsDao.findDetails(name, null, null)));
+        assertEquals(found, namesOf(table.detailsDao.listDetailsForResourceIdsAndKey(List.of(vmId), name)));
+        assertEquals("by the name asked for", value == null ? Map.of() : Map.of(name, value), table.detailsDao.listDetailsKeyPairs(vmId, List.of(name)));
+    }
+
+    @Test
+    public void theDetailDaoReadsTheRowsThatItWrites() {
+        for (String name : List.of(VmDetailConstants.RESTART_IN_PROGRESS, VmDetailConstants.CPU_OVER_COMMIT_RATIO, VmDetailConstants.CONFIG_DRIVE_LOCATION)) {
+            String accented = name.replaceFirst("i", "\u00ed");
+            InstanceDetailTable table = new InstanceDetailTable();
+            table.put(vmId, accented, "accent", false);
+            table.put(vmId, name + " ", "space", false);
+            assertRead(table, name, null);
+
+            table.put(vmId, name.toUpperCase(), "case", false);
+            assertRead(table, name, name.toUpperCase());
+
+            table.put(vmId, name, "exact", false);
+            assertRead(table, name, name);
+            assertRead(table, accented, accented);
+            assertEquals("the exact row is not the other's", List.of(), table.detailsDao.findDetails(name, "case", null));
+
+            table.detailsDao.removeDetail(vmId, name);
+            assertRead(table, name, name.toUpperCase());
+        }
+    }
+
+    @Test
+    public void aRemovalOfEveryDetailButTheSizeKeepsTheSizeAndTheLifecycleState() {
+        InstanceDetailTable table = new InstanceDetailTable();
+        for (String name : List.of("cpuNumber", "cpuSpeed", "memory", "keyboard", VmDetailConstants.RESTART_IN_PROGRESS)) {
+            table.put(vmId, name, "1", true);
+        }
+        table.detailsDao.removeDetailsButSize(vmId);
+        assertEquals(List.of("cpuNumber", "cpuSpeed", "memory", VmDetailConstants.RESTART_IN_PROGRESS), table.names(vmId));
+        table.detailsDao.removeDetails(vmId);
+        assertEquals(List.of(VmDetailConstants.RESTART_IN_PROGRESS), table.names(vmId));
+    }
+
+    /** The CPU, memory and GPU counts of the owner of an Instance, as the resource limit manager is told of their changes. */
+    private long[] countsOfTheOwner(long cpu, long memory, long gpu) {
+        long[] counts = {cpu, memory, gpu};
+        lenient().doAnswer(i -> counts[0] -= i.<Long>getArgument(4)).when(resourceLimitMgr).decrementVmCpuResourceCount(anyLong(), any(), any(), any(), any());
+        lenient().doAnswer(i -> counts[1] -= i.<Long>getArgument(4)).when(resourceLimitMgr).decrementVmMemoryResourceCount(anyLong(), any(), any(), any(), any());
+        lenient().doAnswer(i -> counts[0] += i.<Long>getArgument(4)).when(resourceLimitMgr).incrementVmCpuResourceCount(anyLong(), any(), any(), any(), any());
+        lenient().doAnswer(i -> counts[1] += i.<Long>getArgument(4)).when(resourceLimitMgr).incrementVmMemoryResourceCount(anyLong(), any(), any(), any(), any());
+        for (int sign : new int[] {-1, 1}) {
+            org.mockito.stubbing.Answer<Void> count = i -> {
+                ServiceOffering offering = i.getArgument(2);
+                counts[0] += sign * offering.getCpu();
+                counts[1] += sign * offering.getRamSize();
+                counts[2] += sign * (offering.getGpuCount() == null ? 0 : offering.getGpuCount());
+                return null;
+            };
+            com.cloud.user.ResourceLimitService told = lenient().doAnswer(count).when(resourceLimitMgr);
+            if (sign < 0) {
+                told.decrementVmResourceCount(anyLong(), any(), any(), any(), any());
+            } else {
+                told.incrementVmResourceCount(anyLong(), any(), any(), any(), any());
+            }
+        }
+        return counts;
+    }
+
+    private interface Change {
+        void run() throws Exception;
+    }
+
+    /** Destroys the Instance, which is on the offering once it is destroyed; the change commits before it leaves Stopped. Returns what is reserved. */
+    private List<Object> destroyWhile(long offeringOnceDestroyed, Change change) throws Exception {
+        com.cloud.vm.dao.VmStatsDao vmStatsDao = mock(com.cloud.vm.dao.VmStatsDao.class);
+        ReflectionTestUtils.setField(userVmManagerImpl, "vmStatsDao", vmStatsDao);
+        org.apache.cloudstack.engine.service.api.OrchestrationService orchestration = mock(org.apache.cloudstack.engine.service.api.OrchestrationService.class);
+        ReflectionTestUtils.setField(userVmManagerImpl, "_orchSrvc", orchestration);
+        org.apache.cloudstack.engine.cloud.entity.api.VirtualMachineEntity entity = mock(org.apache.cloudstack.engine.cloud.entity.api.VirtualMachineEntity.class);
+        when(orchestration.getVirtualMachine(any())).thenReturn(entity);
+        when(entity.destroy(false)).thenAnswer(i -> {
+            change.run();
+            return true;
+        });
+        UserVmVO destroyed = mock(UserVmVO.class);
+        lenient().when(destroyed.getId()).thenReturn(vmId);
+        lenient().when(destroyed.getServiceOfferingId()).thenReturn(offeringOnceDestroyed);
+        lenient().when(userVmDao.findByIdIncludingRemoved(vmId)).thenReturn(destroyed);
+        lenient().when(userVmDao.findById(vmId)).thenReturn(userVmVoMock);
+        lenient().when(userVmVoMock.getId()).thenReturn(vmId);
+        lenient().when(userVmVoMock.getState()).thenReturn(VirtualMachine.State.Stopped);
+        lenient().when(accountManager.getAccount(anyLong())).thenReturn(callerAccount);
+        List<Object> reserved = new ArrayList<>();
+        try (MockedConstruction<CheckedReservation> ignored = Mockito.mockConstruction(CheckedReservation.class, (reservation, context) -> reserved.add(context.arguments().get(1)))) {
+            userVmManagerImpl.destroyVm(vmId, false);
+        }
+        return reserved;
+    }
+
+    @Test
+    public void aDestroyGivesBackTheSizeThatTheInstanceHasOnceItLeftStopped() throws Exception {
+        for (String cpu : List.of("4", "2", "16")) {
+            InstanceDetailTable table = customInstance();
+            long[] counts = countsOfTheOwner(10 + 4, 1000 + 4096, 3);
+            lenient().when(userVmVoMock.getServiceOfferingId()).thenReturn(CUSTOM_OFFERING);
+            lenient().when(_serviceOfferingDao.findByIdIncludingRemoved(vmId, CUSTOM_OFFERING)).thenAnswer(i -> customOfferingWith(table));
+
+            List<Object> reserved = destroyWhile(CUSTOM_OFFERING, () -> {
+                if (!cpu.equals("4")) {
+                    updateCustomInstance(table, sizedDetails(cpu, "2000", "2048"), false, VirtualMachine.State.Stopped, VirtualMachine.State.Stopped, () -> { });
+                }
+            });
+
+            assertArrayEquals(cpu, new long[] {10, 1000, 3}, counts);
+            assertEquals(List.of(Resource.ResourceType.user_vm, Resource.ResourceType.cpu, Resource.ResourceType.memory), reserved);
+        }
+    }
+
+    @Test
+    public void aDestroyGivesBackTheGpusOfTheOfferingThatTheInstanceHasOnceItLeftStopped() throws Exception {
+        ServiceOfferingVO gpu = offeringWithRoot(23L, true, 43L, 3L);
+        lenient().when(gpu.getGpuCount()).thenReturn(2);
+        ServiceOfferingVO cpu = offeringWithRoot(22L, true, 42L, null);
+        lenient().when(cpu.getCpu()).thenReturn(1);
+        lenient().when(cpu.getGpuCount()).thenReturn(0);
+        lenient().when(_serviceOfferingDao.findByIdIncludingRemoved(vmId, 23L)).thenReturn(gpu);
+        lenient().when(_serviceOfferingDao.findByIdIncludingRemoved(vmId, 22L)).thenReturn(cpu);
+        lenient().when(userVmVoMock.getServiceOfferingId()).thenReturn(23L);
+        long[] counts = countsOfTheOwner(10 + 4, 1000 + 4096, 3 + 2);
+
+        destroyWhile(22L, () -> {
+            counts[0] -= 3;
+            counts[2] -= 2;
+        });
+        assertArrayEquals(new long[] {10, 1000, 3}, counts);
+
+        long[] unchanged = countsOfTheOwner(10 + 4, 1000 + 4096, 3 + 2);
+        destroyWhile(23L, () -> { });
+        assertArrayEquals(new long[] {10, 1000, 3}, unchanged);
+    }
+
+    @Test
+    public void aFailedDeploymentGivesBackTheOfferingThatTheInstanceHasOnceItLeftStopped() throws Exception {
+        ServiceOfferingVO gpu = offeringWithRoot(23L, true, 43L, 3L);
+        lenient().when(gpu.getGpuCount()).thenReturn(2);
+        ServiceOfferingVO cpu = offeringWithRoot(22L, true, 42L, null);
+        for (Long id : List.of(22L, 23L)) {
+            ServiceOfferingVO offering = id == 22L ? cpu : gpu;
+            lenient().when(_serviceOfferingDao.findById(vmId, (long) id)).thenReturn(offering);
+            lenient().when(_serviceOfferingDao.findByIdIncludingRemoved(vmId, (long) id)).thenReturn(offering);
+        }
+        lenient().when(userVmVoMock.getId()).thenReturn(vmId);
+        lenient().when(userVmVoMock.getState()).thenReturn(VirtualMachine.State.Stopped);
+        lenient().when(userVmVoMock.getServiceOfferingId()).thenReturn(23L);
+        UserVmVO failed = mock(UserVmVO.class);
+        lenient().when(failed.getId()).thenReturn(vmId);
+        lenient().when(failed.getServiceOfferingId()).thenReturn(22L);
+        when(userVmDao.findById(vmId)).thenReturn(userVmVoMock);
+        when(virtualMachineManager.stateTransitTo(any(), eq(VirtualMachine.Event.OperationFailedToError), isNull())).thenAnswer(i -> {
+            when(userVmDao.findById(vmId)).thenReturn(failed);
+            return true;
+        });
+        ReflectionTestUtils.setField(userVmManagerImpl, "_alertMgr", mock(com.cloud.alert.AlertManager.class));
+
+        ReflectionTestUtils.invokeMethod(userVmManagerImpl, "updateVmStateForFailedVmCreation", vmId, 1L, null);
+
+        verify(resourceLimitMgr).decrementVmResourceCount(anyLong(), any(), eq(cpu), any(), any());
+    }
+
+    @Test
+    public void aSizeChangeOfAnInstanceWhoseOwnerTemplateOrDisplayChangedMeanwhileIsRefused() {
+        for (java.util.function.Consumer<VMInstanceVO> change : List.<java.util.function.Consumer<VMInstanceVO>>of(row -> lenient().when(row.getAccountId()).thenReturn(77L),
+                row -> lenient().when(row.getTemplateId()).thenReturn(77L), row -> lenient().when(row.isDisplay()).thenReturn(true))) {
+            changedOnTheLockedRow = change;
+            InstanceDetailTable table = customInstance();
+            InvalidParameterValueException e = assertThrows(InvalidParameterValueException.class, () -> updateCustomInstance(table, sizedDetails("2", "2000", "4096"), false,
+                    VirtualMachine.State.Stopped, VirtualMachine.State.Stopped, () -> { }));
+            assertTrue(e.getMessage(), e.getMessage().contains("meanwhile"));
+            assertSize(table, "4", "2000", "4096");
+            verifyNothingIsCounted();
+        }
+    }
+
+    @Test
+    public void anOfferingChangeOfAnInstanceWhoseOwnerChangedMeanwhileIsRefused() {
+        ServiceOfferingVO current = offeringWithRoot(21L, false, 41L, null);
+        rootDiskOffering(41L, 0L);
+        offeringWithRoot(22L, true, 42L, null);
+        rootDiskOffering(42L, 0L);
+        stoppedInstanceOn(current);
+        VMInstanceDao vmInstanceDao = (VMInstanceDao) ReflectionTestUtils.getField(userVmManagerImpl, "_vmInstanceDao");
+        VMInstanceVO moved = mock(VMInstanceVO.class);
+        lenient().when(moved.getId()).thenReturn(OFFERING_CHANGE_VM_ID);
+        lenient().when(moved.getState()).thenReturn(VirtualMachine.State.Stopped);
+        lenient().when(moved.getServiceOfferingId()).thenReturn(21L);
+        lenient().when(moved.getTemplateId()).thenReturn(templateId);
+        lenient().when(moved.isDisplay()).thenReturn(true);
+        lenient().when(moved.getAccountId()).thenReturn(6L);
+        when(vmInstanceDao.lockRow(OFFERING_CHANGE_VM_ID, true)).thenReturn(moved);
+
+        InvalidParameterValueException e = assertThrows(InvalidParameterValueException.class, () -> userVmManagerImpl.upgradeVirtualMachine(OFFERING_CHANGE_VM_ID, 22L, new HashMap<>()));
+
+        assertTrue(e.getMessage(), e.getMessage().contains("meanwhile"));
+        verify(virtualMachineManager, never()).upgradeVmDb(anyLong(), any(), any());
+    }
+
+    @Test
+    public void anInstanceWhoseSizeChangedMeanwhileIsNotMovedToAnotherAccount() {
+        instanceToMove("admin");
+        AccountVO ops = accountNamed("ops");
+        lenient().when(accountDao.findAccountsByName("ops")).thenReturn(List.of(ops));
+        lockOfInstanceNames();
+        InstanceDetailTable table = customInstance();
+        ServiceOfferingVO read = customOfferingWith(table);
+        boolean[] locked = {false};
+        lenient().when(userVmVoMock.getServiceOfferingId()).thenReturn(CUSTOM_OFFERING);
+        lenient().when(_serviceOfferingDao.findByIdIncludingRemoved(anyLong(), anyLong())).thenAnswer(i -> locked[0] ? customOfferingWith(table) : read);
+        lockOfTheMovedRow = i -> {
+            locked[0] = true;
+            table.detailsDao.addDetail(vmId, "cpuNumber", "1", true);
+            return userVmVoMock;
+        };
+
+        InvalidParameterValueException e = assertThrows(InvalidParameterValueException.class, () -> moveTo(ops));
+
+        assertTrue(e.getMessage(), e.getMessage().contains("meanwhile"));
+        verify(userVmManagerImpl, never()).executeStepsToChangeOwnershipOfVm(any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    public void aChangeOfTheDisplayFlagCountsTheSizeOfTheLockedInstanceAndWritesTheFlagWithIt() {
+        ServiceOfferingVO stale = mock(ServiceOfferingVO.class);
+        ServiceOfferingVO current = mock(ServiceOfferingVO.class);
+        VMInstanceDao vmInstanceDao = mock(VMInstanceDao.class);
+        ReflectionTestUtils.setField(userVmManagerImpl, "_vmInstanceDao", vmInstanceDao);
+        VMInstanceVO row = mock(VMInstanceVO.class);
+        lenient().when(row.getId()).thenReturn(vmId);
+        lenient().when(row.getAccountId()).thenReturn(9L);
+        boolean[] stored = {true};
+        lenient().when(row.isDisplay()).thenAnswer(i -> stored[0]);
+        boolean[] inside = {false, false};
+        when(vmInstanceDao.lockRow(vmId, true)).thenAnswer(i -> {
+            inside[1] = inside[0];
+            return row;
+        });
+        lenient().when(userVmVoMock.getId()).thenReturn(vmId);
+        lenient().when(userVmVoMock.getState()).thenReturn(VirtualMachine.State.Error);
+        lenient().when(_serviceOfferingDao.findByIdIncludingRemoved(anyLong(), anyLong())).thenAnswer(i -> inside[1] ? current : stale);
+        when(userVmDao.update(vmId, userVmVoMock)).thenAnswer(i -> {
+            assertTrue("with the count", inside[0]);
+            stored[0] = false;
+            return true;
+        });
+        try (MockedStatic<Transaction> transaction = mockStatic(Transaction.class)) {
+            transaction.when(() -> Transaction.execute(any(TransactionCallback.class))).thenAnswer(i -> {
+                inside[0] = true;
+                try {
+                    return ((TransactionCallback<?>) i.getArgument(0)).doInTransaction(null);
+                } finally {
+                    inside[0] = false;
+                }
+            });
+            userVmManagerImpl.updateDisplayVmFlag(false, vmId, userVmVoMock);
+            userVmManagerImpl.updateDisplayVmFlag(false, vmId, userVmVoMock);
+        }
+        verify(resourceLimitMgr, times(1)).decrementVmResourceCount(eq(9L), eq(true), eq(current), any(), any());
+        verify(userVmDao, times(1)).update(vmId, userVmVoMock);
+    }
+
+    private static final List<Resource.ResourceType> SIZE_TYPES = List.of(Resource.ResourceType.cpu, Resource.ResourceType.memory, Resource.ResourceType.gpu);
+
+    /** An offering of the CPUs, memory and GPUs, which an Instance is on. */
+    private ServiceOfferingVO sizedOffering(long id, long[] size) {
+        ServiceOfferingVO offering = mock(ServiceOfferingVO.class);
+        lenient().when(offering.getId()).thenReturn(id);
+        lenient().when(offering.getCpu()).thenReturn((int) size[0]);
+        lenient().when(offering.getRamSize()).thenReturn((int) size[1]);
+        lenient().when(offering.getGpuCount()).thenReturn((int) size[2]);
+        lenient().when(_serviceOfferingDao.findByIdIncludingRemoved(vmId, id)).thenReturn(offering);
+        return offering;
+    }
+
+    /** What the counts are once the recount is made between the destroy's state change and its subtraction, and once the destroy has ended. */
+    private List<List<Long>> countsOfADestroyRecountedMeanwhile(long[] read, long[] last) throws Exception {
+        sizedOffering(51L, read);
+        ServiceOfferingVO lastOffering = sizedOffering(52L, last);
+        List<org.apache.cloudstack.reservation.ReservationVO> reservations = new ArrayList<>();
+        org.apache.cloudstack.reservation.dao.ReservationDao reservationTable = mock(org.apache.cloudstack.reservation.dao.ReservationDao.class);
+        when(reservationTable.persist(any())).thenAnswer(i -> {
+            org.apache.cloudstack.reservation.ReservationVO reservation = i.getArgument(0);
+            ReflectionTestUtils.setField(reservation, "id", 1L + reservations.size());
+            reservations.add(reservation);
+            return reservation;
+        });
+        when(reservationTable.remove(anyLong())).thenAnswer(i -> reservations.removeIf(reservation -> reservation.getId() == i.<Long>getArgument(0)));
+        when(reservationTable.getReservationsForAccount(eq(2L), any(), isNull())).thenAnswer(i -> reservations.stream()
+                .filter(reservation -> reservation.getResourceType() == i.getArgument(1)).collect(java.util.stream.Collectors.toList()));
+        com.cloud.api.query.dao.UserVmJoinDao view = mock(com.cloud.api.query.dao.UserVmJoinDao.class);
+        List<com.cloud.api.query.vo.UserVmJoinVO> counted = new ArrayList<>();
+        for (Map.Entry<Long, long[]> instance : Map.of(vmId, last, 99L, new long[] {10, 1000, 3}).entrySet()) {
+            com.cloud.api.query.vo.UserVmJoinVO row = mock(com.cloud.api.query.vo.UserVmJoinVO.class);
+            lenient().when(row.getId()).thenReturn(instance.getKey());
+            lenient().when(row.getCpu()).thenReturn((int) instance.getValue()[0]);
+            lenient().when(row.getRamSize()).thenReturn((int) instance.getValue()[1]);
+            lenient().when(row.getGpuCount()).thenReturn((int) instance.getValue()[2]);
+            counted.add(row);
+        }
+        when(view.listByAccountServiceOfferingTemplateAndNotInState(eq(2L), anyList(), isNull(), isNull())).thenAnswer(i -> new ArrayList<>(counted));
+        com.cloud.configuration.dao.ResourceCountDao countDao = mock(com.cloud.configuration.dao.ResourceCountDao.class);
+        List<com.cloud.configuration.ResourceCountVO> stored = new ArrayList<>();
+        for (int i = 0; i < SIZE_TYPES.size(); i++) {
+            com.cloud.configuration.ResourceCountVO count = new com.cloud.configuration.ResourceCountVO(SIZE_TYPES.get(i), new long[] {10, 1000, 3}[i] + last[i], 2L,
+                    Resource.ResourceOwnerType.Account);
+            count.setId(1L + i);
+            stored.add(count);
+            lenient().when(countDao.findByOwnerAndTypeAndTag(2L, Resource.ResourceOwnerType.Account, SIZE_TYPES.get(i), null)).thenReturn(count);
+        }
+        com.cloud.resourcelimit.ResourceLimitManagerImpl limits = Mockito.spy(new com.cloud.resourcelimit.ResourceLimitManagerImpl());
+        ReflectionTestUtils.setField((Object) limits, "reservationDao", reservationTable);
+        ReflectionTestUtils.setField((Object) limits, "_userVmJoinDao", view);
+        ReflectionTestUtils.setField((Object) limits, "_resourceCountDao", countDao);
+        Mockito.doAnswer(i -> {
+            assertSame(lastOffering, i.getArgument(2));
+            for (int type = 0; type < last.length; type++) {
+                stored.get(type).setCount(stored.get(type).getCount() - last[type]);
+            }
+            return null;
+        }).when(limits).decrementVmResourceCount(anyLong(), any(), any(), any(), any());
+        ReflectionTestUtils.setField(userVmManagerImpl, "reservationDao", reservationTable);
+        ReflectionTestUtils.setField(userVmManagerImpl, "resourceLimitService", limits);
+        ReflectionTestUtils.setField(userVmManagerImpl, "_resourceLimitMgr", limits);
+
+        ReflectionTestUtils.setField(userVmManagerImpl, "vmStatsDao", mock(com.cloud.vm.dao.VmStatsDao.class));
+        org.apache.cloudstack.engine.service.api.OrchestrationService orchestration = mock(org.apache.cloudstack.engine.service.api.OrchestrationService.class);
+        ReflectionTestUtils.setField(userVmManagerImpl, "_orchSrvc", orchestration);
+        org.apache.cloudstack.engine.cloud.entity.api.VirtualMachineEntity entity = mock(org.apache.cloudstack.engine.cloud.entity.api.VirtualMachineEntity.class);
+        when(orchestration.getVirtualMachine(any())).thenReturn(entity);
+        List<List<Long>> counts = new ArrayList<>();
+        Runnable record = () -> counts.add(stored.stream().map(com.cloud.configuration.ResourceCountVO::getCount).collect(java.util.stream.Collectors.toList()));
+        when(entity.destroy(false)).thenAnswer(i -> {
+            counted.removeIf(row -> row.getId() == vmId);
+            SIZE_TYPES.forEach(type -> limits.recalculateAccountResourceCount(2L, type, null));
+            record.run();
+            return true;
+        });
+        AccountVO owner = mock(AccountVO.class);
+        lenient().when(owner.getAccountId()).thenReturn(2L);
+        lenient().when(owner.getId()).thenReturn(2L);
+        lenient().when(owner.getDomainId()).thenReturn(1L);
+        when(accountManager.getAccount(anyLong())).thenReturn(owner);
+        UserVmVO destroyed = mock(UserVmVO.class);
+        lenient().when(destroyed.getId()).thenReturn(vmId);
+        lenient().when(destroyed.getAccountId()).thenReturn(2L);
+        lenient().when(destroyed.getServiceOfferingId()).thenReturn(52L);
+        when(userVmDao.findByIdIncludingRemoved(vmId)).thenReturn(destroyed);
+        when(userVmDao.findById(vmId)).thenReturn(userVmVoMock);
+        lenient().when(userVmVoMock.getId()).thenReturn(vmId);
+        lenient().when(userVmVoMock.getState()).thenReturn(VirtualMachine.State.Stopped);
+        lenient().when(userVmVoMock.getServiceOfferingId()).thenReturn(51L);
+        lenient().when(userVmVoMock.getAccountId()).thenReturn(2L);
+
+        userVmManagerImpl.destroyVm(vmId, false);
+
+        record.run();
+        assertTrue("nothing stays reserved", reservations.isEmpty());
+        return counts;
+    }
+
+    @Test
+    public void aRecountBetweenTheStateChangeOfADestroyAndItsSubtractionLeavesTheRightCounts() throws Exception {
+        List<Long> left = List.of(10L, 1000L, 3L);
+        long[] size = {4, 4096, 2};
+        List<List<Long>> counts = countsOfADestroyRecountedMeanwhile(size, size);
+        assertEquals("what is still to be subtracted is counted", List.of(14L, 5096L, 5L), counts.get(0));
+        assertEquals(left, counts.get(1));
+
+        for (long[] last : new long[][] {{2, 2048, 2}, {16, 8192, 2}, {1, 1024, 0}}) {
+            assertEquals("the size changed meanwhile", left, countsOfADestroyRecountedMeanwhile(size, last).get(1));
+        }
+        assertEquals("the Instance took GPUs meanwhile", left, countsOfADestroyRecountedMeanwhile(new long[] {4, 4096, 0}, size).get(1));
     }
 }

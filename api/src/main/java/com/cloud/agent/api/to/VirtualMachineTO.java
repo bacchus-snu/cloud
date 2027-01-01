@@ -75,6 +75,7 @@ public class VirtualMachineTO {
     private NicTO[] nics;
     private GPUDeviceTO gpuDevice;
     private Integer vcpuMaxLimit;
+    @LogLevel(LogLevel.Log4jLevel.Off)
     private List<String[]> vmData = null;
 
     private String configDriveLabel = null;

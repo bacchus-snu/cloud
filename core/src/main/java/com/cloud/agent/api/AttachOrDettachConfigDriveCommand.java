@@ -24,6 +24,7 @@ import java.util.List;
 public class AttachOrDettachConfigDriveCommand extends Command {
 
     String vmName;
+    @LogLevel(LogLevel.Log4jLevel.Off)
     List<String[]> vmData;
     String configDriveLabel;
     boolean isAttach = false;

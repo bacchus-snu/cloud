@@ -50,7 +50,7 @@ public class PlacementResponse extends BaseResponse {
     private Boolean previousCopyKept;
 
     @SerializedName(ApiConstants.REASON)
-    @Param(description = "For none, the resource that is short")
+    @Param(description = "For none, the resource that is short, or image when the service offering cannot run a disk of its GPU image")
     private String reason;
 
     @SerializedName(ApiConstants.PLACEMENT_TOKEN)

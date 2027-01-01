@@ -99,7 +99,9 @@ public class TemplateDataFactoryImpl implements TemplateDataFactory {
 
     @Override
     public TemplateInfo getTemplate(long templateId, DataStore store) {
-        VMTemplateVO templ = imageDataDao.findById(templateId);
+        // a primary storage keeps the base of a removed template while volumes on it use it
+        boolean onPrimary = store != null && store.getRole() == DataStoreRole.Primary;
+        VMTemplateVO templ = onPrimary ? imageDataDao.findByIdIncludingRemoved(templateId) : imageDataDao.findById(templateId);
         if (templ == null) {
             return null;
         }

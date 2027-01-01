@@ -24,11 +24,13 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -1205,6 +1207,7 @@ public class VirtualMachineManagerImplTest {
         DeploymentPlanner planner = mock(DeploymentPlanner.class);
 
         when(vmInstanceDaoMock.findByUuid("vm-uuid")).thenReturn(vmInstance);
+        when(vmInstanceDaoMock.findById(1L)).thenReturn(vmInstance);
 
         doReturn(vmGuru).when(virtualMachineManagerImpl).getVmGuru(vmInstance);
 
@@ -1301,6 +1304,7 @@ public class VirtualMachineManagerImplTest {
         DeploymentPlanner planner = mock(DeploymentPlanner.class);
 
         when(vmInstanceDaoMock.findByUuid("vm-uuid")).thenReturn(vmInstance);
+        when(vmInstanceDaoMock.findById(1L)).thenReturn(vmInstance);
 
         doReturn(vmGuru).when(virtualMachineManagerImpl).getVmGuru(vmInstance);
 
@@ -2262,6 +2266,7 @@ public class VirtualMachineManagerImplTest {
         VirtualMachineTemplate template = mock(VirtualMachineTemplate.class);
 
         Mockito.lenient().when(vmInstanceDaoMock.findByUuid("vm-uuid")).thenReturn(vmInstance);
+        Mockito.lenient().when(vmInstanceDaoMock.findById(1L)).thenReturn(vmInstance);
         Mockito.lenient().doReturn(vmGuru).when(virtualMachineManagerImpl).getVmGuru(vmInstance);
         Mockito.lenient().doReturn(new Ternary<>(vmInstance, ctx, work)).when(virtualMachineManagerImpl)
                 .changeToStartState(vmGuru, vmInstance, user, account, owner, offering, template);
@@ -2478,6 +2483,7 @@ public class VirtualMachineManagerImplTest {
         VirtualMachineTemplate template = mock(VirtualMachineTemplate.class);
         ServiceOfferingVO offering = startOffering(2, null);
         Mockito.lenient().when(vmInstanceDaoMock.findByUuid("vm-uuid")).thenReturn(vmInstance);
+        Mockito.lenient().when(vmInstanceDaoMock.findById(1L)).thenReturn(vmInstance);
         Mockito.lenient().doReturn(vmGuru).when(virtualMachineManagerImpl).getVmGuru(vmInstance);
         Mockito.lenient().doReturn(new Ternary<>(vmInstance, ctx, work)).when(virtualMachineManagerImpl)
                 .changeToStartState(vmGuru, vmInstance, user, account, owner, offering, template);
@@ -2903,5 +2909,182 @@ public class VirtualMachineManagerImplTest {
             assertTheOtherDetailsAreAsTheyWere(rows, details);
             assertEquals(4, rows.size());
         }
+    }
+
+    /**
+     * Starts a stopped user Instance whose row names the given offering once it is Starting, and where vCPUs, memory and GPUs count for
+     * running Instances only.
+     *
+     * @return the exception the start ends with; that of the planner says "planned"
+     */
+    private Exception startWhenTheRowNames(ServiceOfferingVO read, long offeringIdOnceStarting, ServiceOfferingVO onceStarting, VMInstanceVO vm) throws Exception {
+        ReflectionTestUtils.setField(vm, "id", 1L);
+        ReflectionTestUtils.setField(vm, "accountId", 1L);
+        ReflectionTestUtils.setField(vm, "uuid", "vm-uuid");
+        ReflectionTestUtils.setField(vm, "serviceOfferingId", 2L);
+        ReflectionTestUtils.setField(vm, "instanceName", "myVm");
+        ReflectionTestUtils.setField(vm, "type", VirtualMachine.Type.User);
+        ReflectionTestUtils.setField(vm, "dataCenterId", 1L);
+        ReflectionTestUtils.setField(vm, "hypervisorType", HypervisorType.KVM);
+        ReflectionTestUtils.setField(vm, "state", State.Stopped);
+        VMInstanceVO row = mock(VMInstanceVO.class);
+        Mockito.lenient().when(row.getId()).thenReturn(1L);
+        Mockito.lenient().when(row.getServiceOfferingId()).thenReturn(offeringIdOnceStarting);
+        when(vmInstanceDaoMock.findByUuid("vm-uuid")).thenReturn(vm);
+        when(vmInstanceDaoMock.findById(1L)).thenReturn(row);
+        doReturn(mock(VirtualMachineGuru.class)).when(virtualMachineManagerImpl).getVmGuru(vm);
+        Account owner = mock(Account.class);
+        when(owner.getAccountId()).thenReturn(1L);
+        when(_entityMgr.findById(Account.class, 1L)).thenReturn(owner);
+        when(_entityMgr.findByIdIncludingRemoved(VirtualMachineTemplate.class, vm.getTemplateId())).thenReturn(mock(VirtualMachineTemplate.class));
+        when(serviceOfferingDaoMock.findById(1L, 2L)).thenReturn(read);
+        when(_workDao.persist(any())).thenAnswer(i -> i.getArgument(0));
+        when(_workDao.updateStep(any(), any())).thenReturn(true);
+        when(_stateMachine.transitTo(eq(vm), any(), any(), any())).thenAnswer(i -> {
+            boolean starts = i.getArgument(1) == VirtualMachine.Event.StartRequested;
+            ReflectionTestUtils.setField(vm, "state", starts ? State.Starting : State.Stopped);
+            when(serviceOfferingDaoMock.findById(1L, offeringIdOnceStarting)).thenReturn(onceStarting);
+            return true;
+        });
+        Mockito.lenient().doNothing().when(virtualMachineManagerImpl).checkIfTemplateNeededForCreatingVmVolumes(vm);
+        Mockito.lenient().when(_dpMgr.planDeployment(any(VirtualMachineProfileImpl.class), any(DataCenterDeployment.class), any(ExcludeList.class), any()))
+                .thenThrow(new CloudRuntimeException("planned"));
+        CallContext callContext = mock(CallContext.class);
+        Mockito.lenient().when(callContext.getCallingAccount()).thenReturn(mock(Account.class));
+        Mockito.lenient().when(callContext.getCallingUser()).thenReturn(mock(User.class));
+        overrideDefaultConfigValue(VirtualMachineManager.ResourceCountRunningVMsonly, "true");
+        try (MockedStatic<CallContext> ignored = Mockito.mockStatic(CallContext.class);
+             MockedStatic<com.cloud.utils.db.Transaction> transaction = Mockito.mockStatic(com.cloud.utils.db.Transaction.class)) {
+            transaction.when(() -> com.cloud.utils.db.Transaction.execute(any(com.cloud.utils.db.TransactionCallbackWithException.class)))
+                    .thenAnswer(i -> ((com.cloud.utils.db.TransactionCallbackWithException<?, ?>) i.getArgument(0)).doInTransaction(null));
+            when(CallContext.current()).thenReturn(callContext);
+            return assertThrows(Exception.class, () -> virtualMachineManagerImpl.orchestrateStart("vm-uuid", new HashMap<>(), null, null));
+        } finally {
+            overrideDefaultConfigValue(VirtualMachineManager.ResourceCountRunningVMsonly, "false");
+        }
+    }
+
+    private static ServiceOfferingVO offeringOf(long id, int cpu, int speed, int ramMb) {
+        ServiceOfferingVO offering = mock(ServiceOfferingVO.class);
+        Mockito.lenient().when(offering.getId()).thenReturn(id);
+        Mockito.lenient().when(offering.getCpu()).thenReturn(cpu);
+        Mockito.lenient().when(offering.getSpeed()).thenReturn(speed);
+        Mockito.lenient().when(offering.getRamSize()).thenReturn(ramMb);
+        return offering;
+    }
+
+    @Test
+    public void aStartFailsAndIsUndoneWhenTheOfferingChangedBeforeTheInstanceWasStarting() throws Exception {
+        ServiceOfferingVO read = offeringOf(2L, 4, 2000, 4096);
+        for (ServiceOfferingVO changed : List.of(offeringOf(3L, 4, 2000, 4096), offeringOf(2L, 8, 2000, 4096), offeringOf(2L, 4, 3000, 4096), offeringOf(2L, 4, 2000, 8192))) {
+            Mockito.clearInvocations(resourceLimitServiceMock, _stateMachine, _dpMgr);
+            VMInstanceVO vm = new VMInstanceVO();
+
+            Exception e = startWhenTheRowNames(read, changed.getId(), changed, vm);
+
+            assertTrue(e.toString(), e instanceof ConcurrentOperationException);
+            assertTrue(e.getMessage(), e.getMessage().contains("compute offering") && e.getMessage().contains("changed"));
+            assertEquals(State.Stopped, vm.getState());
+            InOrder order = Mockito.inOrder(_stateMachine, resourceLimitServiceMock);
+            order.verify(_stateMachine).transitTo(eq(vm), eq(VirtualMachine.Event.StartRequested), any(), any());
+            order.verify(resourceLimitServiceMock).incrementVmResourceCount(eq(1L), anyBoolean(), eq(read), any(), any());
+            order.verify(resourceLimitServiceMock).decrementVmResourceCount(eq(1L), anyBoolean(), eq(read), any(), any());
+            order.verify(_stateMachine).transitTo(eq(vm), eq(VirtualMachine.Event.OperationFailed), any(), any());
+            verify(_dpMgr, never()).planDeployment(any(), any(), any(), any());
+        }
+    }
+
+    @Test
+    public void aStartWhoseOfferingIsTheSameOnceStartingGoesOnToItsDeployment() throws Exception {
+        VMInstanceVO vm = new VMInstanceVO();
+
+        Exception e = startWhenTheRowNames(offeringOf(2L, 4, 2000, 4096), 2L, offeringOf(2L, 4, 2000, 4096), vm);
+
+        assertEquals("planned", e.getMessage());
+        InOrder order = Mockito.inOrder(_stateMachine, vmInstanceDaoMock, serviceOfferingDaoMock, _dpMgr);
+        order.verify(_stateMachine).transitTo(eq(vm), eq(VirtualMachine.Event.StartRequested), any(), any());
+        order.verify(vmInstanceDaoMock).findById(1L);
+        order.verify(serviceOfferingDaoMock).findById(1L, 2L);
+        order.verify(_dpMgr).planDeployment(any(), any(), any(), any());
+    }
+
+    private interface PlatformSaver {
+        void run(UserVmVO vm) throws Exception;
+    }
+
+    /** Runs what saves the platform of Instance 1 on a custom offering while its vCPUs change from 4 to 8 between the read and the save. */
+    private void assertPlatformIsSavedAndTheSizeKept(PlatformSaver saver) throws Exception {
+        List<VMInstanceDetailVO> rows = new ArrayList<>();
+        com.cloud.vm.dao.VMInstanceDetailsDaoImpl details = detailTableOver(rows);
+        details.persist(new VMInstanceDetailVO(1L, "cpuNumber", "4", true));
+        details.persist(new VMInstanceDetailVO(1L, "memory", "4096", true));
+        com.cloud.vm.dao.UserVmDaoImpl table = mock(com.cloud.vm.dao.UserVmDaoImpl.class, Mockito.CALLS_REAL_METHODS);
+        ReflectionTestUtils.setField(table, "_detailsDao", details);
+        UserVmVO vm = mock(UserVmVO.class, Mockito.CALLS_REAL_METHODS);
+        Mockito.lenient().doReturn(1L).when(vm).getId();
+        Mockito.lenient().doReturn(VirtualMachine.Type.User).when(vm).getType();
+        when(userVmDaoMock.findById(1L)).thenReturn(vm);
+        doAnswer(i -> {
+            table.loadDetails(vm);
+            details.addDetail(1L, "cpuNumber", "8", true);
+            return null;
+        }).when(userVmDaoMock).loadDetails(vm);
+        doAnswer(i -> {
+            table.saveDetails(vm);
+            return null;
+        }).when(userVmDaoMock).saveDetails(vm);
+
+        try (MockedStatic<com.cloud.utils.db.TransactionLegacy> txn = Mockito.mockStatic(com.cloud.utils.db.TransactionLegacy.class)) {
+            txn.when(com.cloud.utils.db.TransactionLegacy::currentTxn).thenReturn(mock(com.cloud.utils.db.TransactionLegacy.class));
+            saver.run(vm);
+        }
+
+        assertEquals("device_id:0002", detailNamed(rows, VmDetailConstants.PLATFORM).getValue());
+        assertEquals("8", detailNamed(rows, "cpuNumber").getValue());
+        assertEquals("4096", detailNamed(rows, "memory").getValue());
+        assertEquals("written once each", rows.stream().map(VMInstanceDetailVO::getName).distinct().count(), rows.size());
+    }
+
+    private StopAnswer answerNamingThePlatform(boolean success) throws Exception {
+        StopAnswer answer = mock(StopAnswer.class);
+        when(answer.getPlatform()).thenReturn("device_id:0002");
+        when(answer.getResult()).thenReturn(success);
+        when(agentManagerMock.send(anyLong(), any(Command.class))).thenReturn(answer);
+        return answer;
+    }
+
+    @Test
+    public void thePlatformSavedOfAPoweredOffInstanceLeavesItsSize() throws Exception {
+        answerNamingThePlatform(false);
+        VirtualMachineProfile profile = mock(VirtualMachineProfile.class);
+        assertPlatformIsSavedAndTheSizeKept(vm -> {
+            Mockito.doReturn(1L).when(vm).getHostId();
+            when(profile.getVirtualMachine()).thenReturn(vm);
+            assertFalse(virtualMachineManagerImpl.sendStop(mock(VirtualMachineGuru.class), profile, false, false));
+        });
+    }
+
+    @Test
+    public void thePlatformSavedAtAStopLeavesTheSizeOfTheInstance() throws Exception {
+        answerNamingThePlatform(false);
+        VMInstanceVO running = new VMInstanceVO();
+        ReflectionTestUtils.setField(running, "id", 1L);
+        ReflectionTestUtils.setField(running, "hostId", 1L);
+        ReflectionTestUtils.setField(running, "type", VirtualMachine.Type.User);
+        ReflectionTestUtils.setField(running, "hypervisorType", HypervisorType.XenServer);
+        ReflectionTestUtils.setField(running, "state", State.Running);
+        doReturn(mock(VirtualMachineGuru.class)).when(virtualMachineManagerImpl).getVmGuru(running);
+        when(_stateMachine.transitTo(eq(running), any(), any(), any())).thenAnswer(i -> {
+            ReflectionTestUtils.setField(running, "state", State.Stopping);
+            return true;
+        });
+        assertPlatformIsSavedAndTheSizeKept(vm ->
+                assertThrows(CloudRuntimeException.class, () -> ReflectionTestUtils.invokeMethod(virtualMachineManagerImpl, "advanceStop", running, false)));
+    }
+
+    @Test
+    public void thePlatformSavedByTheToolsSyncLeavesTheSizeOfTheInstance() throws Exception {
+        when(userVmDaoMock.getVmsDetailByNames(any(), anyString())).thenReturn(List.of(new Pair<>(new Pair<>("i-2-1-VM", VirtualMachine.Type.User), new Pair<>(1L, null))));
+        assertPlatformIsSavedAndTheSizeKept(vm -> virtualMachineManagerImpl.syncVMMetaData(Map.of("i-2-1-VM", "device_id:0002")));
     }
 }

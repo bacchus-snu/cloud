@@ -115,7 +115,7 @@ export default {
             }
           } else if (items[filter.id]?.[key]?.length > 0) {
             this.filterType = filter.id
-            this.checkedValue = items[filter.id][key][0].id
+            this.checkedValue = this.preFillContent.keepsImage ? '' : items[filter.id][key][0].id
             break
           }
         }

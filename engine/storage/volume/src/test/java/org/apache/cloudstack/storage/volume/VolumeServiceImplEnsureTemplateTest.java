@@ -49,18 +49,25 @@ import org.apache.cloudstack.storage.command.CopyCmdAnswer;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.InOrder;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import org.apache.cloudstack.engine.subsystem.api.storage.HostScope;
 import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStore;
+import org.apache.cloudstack.storage.image.TemplateDataFactoryImpl;
+import org.apache.cloudstack.storage.image.store.TemplateObject;
 import com.cloud.agent.AgentManager;
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.Command;
 import com.cloud.agent.api.storage.AbortVolumeFileCopyCommand;
 import com.cloud.agent.api.storage.StopVolumeExportCommand;
+import com.cloud.storage.DataStoreRole;
 import com.cloud.storage.VMTemplateStoragePoolVO;
+import com.cloud.storage.VMTemplateVO;
+import com.cloud.storage.dao.VMTemplateDao;
 import com.cloud.storage.dao.VMTemplatePoolDao;
+import com.cloud.utils.component.ComponentContext;
 import com.cloud.utils.exception.CloudRuntimeException;
 
 public class VolumeServiceImplEnsureTemplateTest {
@@ -257,5 +264,45 @@ public class VolumeServiceImplEnsureTemplateTest {
         assertEquals("SHA-256 mismatch", result.getResult());
         verify(source, never()).processEvent(any());
         verify(copy, never()).processEvent(any());
+    }
+
+    @Test
+    public void theBaseOfARemovedTemplateIsCopiedFromTheSourcePool() {
+        VMTemplateVO removed = mock(VMTemplateVO.class);
+        when(removed.getId()).thenReturn(TEMPLATE_ID);
+        when(removed.getSize()).thenReturn(10L);
+        VMTemplateDao templateDao = mock(VMTemplateDao.class);
+        when(templateDao.findById(TEMPLATE_ID)).thenReturn(null);
+        when(templateDao.findByIdIncludingRemoved(TEMPLATE_ID)).thenReturn(removed);
+        TemplateDataFactoryImpl factory = new TemplateDataFactoryImpl();
+        ReflectionTestUtils.setField(factory, "imageDataDao", templateDao);
+        ReflectionTestUtils.setField(factory, "templatePoolDao", templatePoolDao);
+        ReflectionTestUtils.setField(volumeService, "tmplFactory", factory);
+        when(srcStore.getRole()).thenReturn(DataStoreRole.Primary);
+        when(destStore.create(any(DataObject.class))).thenReturn(templateOnDestination);
+        VMTemplateStoragePoolVO allocated = ref(DEST_REF, ObjectInDataStoreStateMachine.State.Allocated, null);
+        when(templatePoolDao.findByPoolTemplate(DEST_POOL, TEMPLATE_ID, null)).thenReturn(allocated);
+        when(templatePoolDao.acquireInLockTable(DEST_REF, 3600)).thenReturn(allocated);
+        VMTemplateStoragePoolVO copied = ref(DEST_REF, ObjectInDataStoreStateMachine.State.Ready, "tmpl-uuid");
+        when(templatePoolDao.findById(DEST_REF)).thenReturn(allocated, copied);
+        AtomicReference<DataObject> source = new AtomicReference<>();
+        doAnswer(invocation -> {
+            source.set(invocation.getArgument(0));
+            ((AsyncCompletionCallback<CopyCommandResult>)invocation.getArgument(2)).complete(new CopyCommandResult(null, mock(CopyCmdAnswer.class)));
+            return null;
+        }).when(motionService).copyAsync(any(DataObject.class), eq(templateOnDestination), any(AsyncCompletionCallback.class));
+
+        try (MockedStatic<ComponentContext> components = Mockito.mockStatic(ComponentContext.class)) {
+            components.when(() -> ComponentContext.inject(TemplateObject.class)).thenAnswer(i -> {
+                TemplateObject template = new TemplateObject();
+                ReflectionTestUtils.setField(template, "imageDao", templateDao);
+                return template;
+            });
+            assertEquals("tmpl-uuid", volumeService.ensureTemplateOnPool(TEMPLATE_ID, destStore, srcStore));
+        }
+
+        assertEquals(TEMPLATE_ID, source.get().getId());
+        assertEquals(srcStore, source.get().getDataStore());
+        assertEquals(Long.valueOf(10L), source.get().getSize());
     }
 }

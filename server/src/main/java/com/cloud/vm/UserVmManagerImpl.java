@@ -60,6 +60,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -72,6 +73,7 @@ import javax.xml.parsers.ParserConfigurationException;
 
 import com.cloud.agent.api.StartCommand;
 import com.cloud.network.NetworkService;
+import com.cloud.storage.dao.DiskGpuImageDao;
 import com.cloud.vm.snapshot.dao.VMSnapshotDetailsDao;
 import org.apache.cloudstack.acl.ControlledEntity;
 import org.apache.cloudstack.acl.ControlledEntity.ACLType;
@@ -418,6 +420,7 @@ import com.cloud.utils.db.EntityManager;
 import com.cloud.utils.db.GlobalLock;
 import com.cloud.utils.db.SearchCriteria;
 import com.cloud.utils.db.Transaction;
+import com.cloud.utils.db.TransactionCallback;
 import com.cloud.utils.db.TransactionCallbackNoReturn;
 import com.cloud.utils.db.TransactionCallbackWithException;
 import com.cloud.utils.db.TransactionCallbackWithExceptionNoReturn;
@@ -481,6 +484,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     private UserVmDao _vmDao;
     @Inject
     private VolumeDao _volsDao;
+    @Inject
+    private DiskGpuImageDao diskGpuImageDao;
     @Inject
     private DataCenterDao _dcDao;
     @Inject
@@ -1036,7 +1041,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
      */
     protected static Map<String, String> detailsTakenFromTemplate(Map<String, String> templateDetails) {
         Map<String, String> details = templateDetails == null ? new HashMap<>() : new HashMap<>(templateDetails);
-        details.keySet().removeIf(VmDetailConstants::isNamingDetail);
+        details.keySet().removeIf(name -> VmDetailConstants.isNamingDetail(name) || VmDetailConstants.sizeDetail(name) != null || !VmDetailConstants.isPlainName(name));
         return details;
     }
 
@@ -1723,6 +1728,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
      */
     // This method will be deprecated as we use ScaleVMCmd for both stopped VMs and running VMs
     public UserVm upgradeVirtualMachine(UpgradeVMCmd cmd) throws ResourceAllocationException {
+        VmDetailConstants.checkNames(cmd.getDetails());
         checkAutoMigrate(cmd.getDetails());
         Long vmId = cmd.getId();
         Long svcOffId = cmd.getServiceOfferingId();
@@ -1888,7 +1894,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
         validatePoolVcpuStep(vmInstance.getType(), newServiceOffering, newServiceOffering.getCpu(), vmInstance.getDomainId());
         if (vmInstance.getType() == VirtualMachine.Type.User) {
-            checkGpuImage(_templateDao.findByIdIncludingRemoved(vmInstance.getTemplateId()), newServiceOffering, false);
+            checkGpuImageOfRootVolumes(vmInstance, newServiceOffering);
         }
         ServiceOfferingVO currentServiceOffering = serviceOfferingDao.findByIdIncludingRemoved(vmInstance.getId(), vmInstance.getServiceOfferingId());
 
@@ -1937,6 +1943,20 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         return new PreparedUpgrade() {
             @Override
             public void apply() {
+                VMInstanceVO lockedInstance = lockInstance(vmId);
+                if (lockedInstance.getState() != State.Stopped) {
+                    throw new InvalidParameterValueException(String.format("Unable to change the compute offering of Instance %s: it is no longer stopped",
+                            lockedInstance.getUuid()));
+                }
+                if (!VirtualMachineManager.isSameComputeOffering(currentServiceOffering,
+                        serviceOfferingDao.findByIdIncludingRemoved(lockedInstance.getId(), lockedInstance.getServiceOfferingId()))) {
+                    throw new InvalidParameterValueException(String.format("The compute offering of Instance %s was changed meanwhile, please try again",
+                            lockedInstance.getUuid()));
+                }
+                refuseIfCountedElsewhereMeanwhile(vmInstance, lockedInstance);
+                if (lockedInstance.getType() == VirtualMachine.Type.User) {
+                    checkGpuImageOfRootVolumes(lockedInstance, offeringToApply);
+                }
                 for (VolumeVO rootVolume : relabelledRootVolumes) {
                     _volumeService.assignDiskOfferingKeepingSize(rootVolume, newDiskOffering);
                 }
@@ -2608,6 +2628,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     public UserVm upgradeVirtualMachine(ScaleVMCmd cmd) throws ResourceUnavailableException, ConcurrentOperationException, ManagementServerException,
     VirtualMachineMigrationException {
 
+        VmDetailConstants.checkNames(cmd.getDetails());
         checkAutoMigrate(cmd.getDetails());
         Long vmId = cmd.getId();
         Long newServiceOfferingId = cmd.getServiceOfferingId();
@@ -2661,9 +2682,6 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         if (State.Running.equals(vmInstance.getState())) {
             ServiceOfferingVO newServiceOfferingVO = serviceOfferingDao.findById(newServiceOfferingId);
             VMTemplateVO template = _templateDao.findByIdIncludingRemoved(vmInstance.getTemplateId());
-            if (vmInstance.getType() == VirtualMachine.Type.User) {
-                checkGpuImage(template, newServiceOfferingVO, false);
-            }
             HostVO instanceHost = _hostDao.findById(vmInstance.getHostId());
             _hostDao.loadHostTags(instanceHost);
 
@@ -2714,6 +2732,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         _itMgr.checkIfCanUpgrade(vmInstance, newServiceOffering);
 
         ServiceOfferingVO currentServiceOffering = serviceOfferingDao.findByIdIncludingRemoved(vmInstance.getId(), vmInstance.getServiceOfferingId());
+        if (GpuImages.hasGpu(newServiceOffering) || GpuImages.hasGpu(currentServiceOffering)) {
+            throw new InvalidParameterValueException("An Instance changes from or to a compute offering with a GPU only while it is stopped");
+        }
         if (newServiceOffering.isDynamicScalingEnabled() != currentServiceOffering.isDynamicScalingEnabled()) {
             throw new InvalidParameterValueException("Unable to Scale VM: since dynamic scaling enabled flag is not same for new service offering and old service offering");
         }
@@ -3437,12 +3458,13 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
                 _alertMgr.sendAlert(AlertManager.AlertType.ALERT_TYPE_USERVM, vm.getDataCenterId(), vm.getPodIdToDeployIn(), subject, body);
 
-                // Get serviceOffering and template for Virtual Machine
-                ServiceOfferingVO offering = serviceOfferingDao.findById(vm.getId(), vm.getServiceOfferingId());
-                VMTemplateVO template = _templateDao.findByIdIncludingRemoved(vm.getTemplateId());
+                // the size and the offering are final only now: until the Instance left Stopped, either could change
+                UserVmVO failedVm = _vmDao.findById(vmId);
+                ServiceOfferingVO offering = serviceOfferingDao.findByIdIncludingRemoved(failedVm.getId(), failedVm.getServiceOfferingId());
+                VMTemplateVO template = _templateDao.findByIdIncludingRemoved(failedVm.getTemplateId());
 
                 // Update Resource Count for the given account
-                resourceCountDecrement(vm.getAccountId(), vm.isDisplayVm(), offering, template, null);
+                resourceCountDecrement(failedVm.getAccountId(), failedVm.isDisplayVm(), offering, template, null);
             }
         }
     }
@@ -3541,6 +3563,20 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     }
 
     protected void verifyVmLimits(UserVmVO vmInstance, Map<String, String> details) {
+        List<Reserver> reservations = new ArrayList<>();
+        try {
+            checkVmLimits(vmInstance, details, reservations).run();
+        } finally {
+            ReservationHelper.closeAll(reservations);
+        }
+    }
+
+    /**
+     * Checks the size that the details give the Instance and reserves what it takes more.
+     *
+     * @return what counts the change; it touches the database alone, and runs before the reservations are closed
+     */
+    private Runnable checkVmLimits(UserVmVO vmInstance, Map<String, String> details, List<Reserver> reservations) {
         Account owner = _accountDao.findById(vmInstance.getAccountId());
         if (owner == null) {
             throw new InvalidParameterValueException("The owner of " + vmInstance + " does not exist: " + vmInstance.getAccountId());
@@ -3568,15 +3604,19 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             }
         }
         if (VirtualMachineManager.ResourceCountRunningVMsonly.value()) {
-            return;
+            return () -> { };
         }
         long currentCpu = currentServiceOffering.getCpu();
         long currentMemory = currentServiceOffering.getRamSize();
         VMTemplateVO template = _templateDao.findByIdIncludingRemoved(vmInstance.getTemplateId());
-        List<Reserver> reservations = new ArrayList<>();
         try {
             _resourceLimitMgr.checkVmResourceLimitsForServiceOfferingChange(owner, vmInstance.isDisplay(), currentCpu, newCpu,
                     currentMemory, newMemory, currentServiceOffering, svcOffering, template, reservations);
+        } catch (ResourceAllocationException e) {
+            logger.error(String.format("Failed to updated VM due to: %s", e.getLocalizedMessage()));
+            throw new InvalidParameterValueException(e.getLocalizedMessage());
+        }
+        return () -> {
             if (newCpu > currentCpu) {
                 _resourceLimitMgr.incrementVmCpuResourceCount(owner.getAccountId(), vmInstance.isDisplay(), svcOffering, template, newCpu - currentCpu);
             } else if (newCpu > 0 && currentCpu > newCpu){
@@ -3587,12 +3627,81 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             } else if (newMemory > 0 && currentMemory > newMemory){
                 _resourceLimitMgr.decrementVmMemoryResourceCount(owner.getAccountId(), vmInstance.isDisplay(), svcOffering, template, currentMemory - newMemory);
             }
-        } catch (ResourceAllocationException e) {
-            logger.error(String.format("Failed to updated VM due to: %s", e.getLocalizedMessage()));
-            throw new InvalidParameterValueException(e.getLocalizedMessage());
+        };
+    }
+
+    private boolean hasCustomOffering(VirtualMachine vm) {
+        ServiceOffering offering = serviceOfferingDao.findByIdIncludingRemoved(vm.getId(), vm.getServiceOfferingId());
+        return offering != null && offering.isDynamic();
+    }
+
+    /**
+     * Gives an Instance on a custom offering the details, in place of those it was read with. Its size changes only while it is stopped, on
+     * its locked row; the other details change in any state and leave the size as it is then, since it may have changed after it was read.
+     */
+    private void updateDetailsOfCustomInstance(UserVmVO vm, List<VMInstanceDetailVO> read, Map<String, String> details) {
+        Map<String, String> present = new HashMap<>();
+        read.forEach(detail -> present.put(detail.getName(), detail.getValue()));
+        if (VmDetailConstants.SIZE_DETAILS.stream().allMatch(name -> Objects.equals(present.get(name), details.get(name)))) {
+            Transaction.execute(new TransactionCallbackNoReturn() {
+                @Override
+                public void doInTransactionWithoutResult(TransactionStatus status) {
+                    writeChangedDetails(vm.getId(), read, details, false);
+                }
+            });
+            return;
+        }
+        refuseSizeChangeUnlessStopped(vm);
+        ServiceOffering checkedAgainst = serviceOfferingDao.findByIdIncludingRemoved(vm.getId(), vm.getServiceOfferingId());
+        List<Reserver> reservations = new ArrayList<>();
+        try {
+            Runnable countChange = checkVmLimits(vm, details, reservations);
+            Transaction.execute(new TransactionCallbackNoReturn() {
+                @Override
+                public void doInTransactionWithoutResult(TransactionStatus status) {
+                    VMInstanceVO lockedInstance = lockInstance(vm.getId());
+                    refuseSizeChangeUnlessStopped(lockedInstance);
+                    if (!VirtualMachineManager.isSameComputeOffering(checkedAgainst,
+                            serviceOfferingDao.findByIdIncludingRemoved(lockedInstance.getId(), lockedInstance.getServiceOfferingId()))) {
+                        throw new InvalidParameterValueException(String.format("The CPU number, CPU speed or memory of Instance %s was changed meanwhile, please try again",
+                                vm.getUuid()));
+                    }
+                    refuseIfCountedElsewhereMeanwhile(vm, lockedInstance);
+                    writeChangedDetails(vm.getId(), read, details, true);
+                    countChange.run();
+                }
+            });
         } finally {
             ReservationHelper.closeAll(reservations);
         }
+    }
+
+    private static void refuseSizeChangeUnlessStopped(VirtualMachine vm) {
+        if (vm.getState() != State.Stopped) {
+            throw new InvalidParameterValueException("The CPU number, CPU speed and memory of an Instance can be changed only while the Instance is stopped");
+        }
+    }
+
+    /**
+     * @param withSize whether the details that size the Instance are written too, which takes its locked row; otherwise no row that may be
+     *        one of them is touched
+     */
+    private void writeChangedDetails(long vmId, List<VMInstanceDetailVO> read, Map<String, String> details, boolean withSize) {
+        Predicate<String> isLeft = name -> VmDetailConstants.isLifecycleState(name) || (!withSize && VmDetailConstants.sizeDetail(name) != null);
+        Map<String, VMInstanceDetailVO> present = new HashMap<>();
+        for (VMInstanceDetailVO detail : read) {
+            present.put(detail.getName(), detail);
+            if (!isLeft.test(detail.getName()) && !containsIgnoringCase(details.keySet(), detail.getName())) {
+                vmInstanceDetailsDao.removeDetail(vmId, detail.getName());
+            }
+        }
+        details.forEach((given, value) -> {
+            String name = VmDetailConstants.SIZE_DETAILS.contains(given) ? given : VmDetailConstants.storedName(present.keySet(), given);
+            VMInstanceDetailVO detail = present.get(name);
+            if (!isLeft.test(name) && (detail == null || !Objects.equals(detail.getValue(), value))) {
+                vmInstanceDetailsDao.addDetail(vmId, name, value, detail == null || detail.isDisplay());
+            }
+        });
     }
 
     protected void updateVmExtraConfig(UserVmVO userVm, String extraConfig, boolean cleanupExtraConfig) {
@@ -3684,6 +3793,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             if (template != null && template.isDeployAsIs()) {
                 throw new InvalidParameterValueException("Detail settings are read from OVA, it cannot be cleaned up by API call.");
             }
+            // without them an Instance on a custom offering has no size
+            existingDetails = existingDetails.stream().filter(detail -> VmDetailConstants.sizeDetail(detail.getName()) == null).collect(Collectors.toList());
             if (caller != null && caller.getType() == Account.Type.ADMIN) {
                 for (final VMInstanceDetailVO detail : existingDetails) {
                     if (detail != null && detail.isDisplay() && !isExtraConfig(detail.getName())
@@ -3703,6 +3814,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             }
         } else {
             if (MapUtils.isNotEmpty(details)) {
+                VmDetailConstants.checkNames(details);
                 refuseLeaseDetails(details);
 
                 if (details.containsKey("extraconfig")) {
@@ -3757,9 +3869,14 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                     }
                 }
 
-                verifyVmLimits(vmInstance, details);
-                vmInstance.setDetails(details);
-                _vmDao.saveDetails(vmInstance);
+                if (hasCustomOffering(vmInstance)) {
+                    updateDetailsOfCustomInstance(vmInstance, existingDetails, details);
+                    vmInstance.setDetails(details);
+                } else {
+                    verifyVmLimits(vmInstance, details);
+                    vmInstance.setDetails(details);
+                    _vmDao.saveDetails(vmInstance);
+                }
             }
         }
         updateVmExtraConfig(userVm, extraConfig, cleanupExtraConfig);
@@ -3849,13 +3966,23 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         vmInstance.setDisplayVm(isDisplayVm);
 
         // Resource limit changes
-        ServiceOffering offering = serviceOfferingDao.findByIdIncludingRemoved(vmInstance.getId(), vmInstance.getServiceOfferingId());
-        VMTemplateVO template = _templateDao.findByIdIncludingRemoved(vmInstance.getTemplateId());
-        if (isDisplayVm) {
-            resourceCountIncrement(vmInstance.getAccountId(), true, offering, template, null);
-        } else {
-            resourceCountDecrement(vmInstance.getAccountId(), true, offering, template, null);
-        }
+        Transaction.execute(new TransactionCallbackNoReturn() {
+            @Override
+            public void doInTransactionWithoutResult(TransactionStatus status) {
+                VMInstanceVO lockedInstance = lockInstance(id);
+                if (lockedInstance.isDisplay() == isDisplayVm) {
+                    return;
+                }
+                ServiceOffering offering = serviceOfferingDao.findByIdIncludingRemoved(lockedInstance.getId(), lockedInstance.getServiceOfferingId());
+                VMTemplateVO template = _templateDao.findByIdIncludingRemoved(lockedInstance.getTemplateId());
+                if (isDisplayVm) {
+                    resourceCountIncrement(lockedInstance.getAccountId(), true, offering, template, null);
+                } else {
+                    resourceCountDecrement(lockedInstance.getAccountId(), true, offering, template, null);
+                }
+                _vmDao.update(id, vmInstance);
+            }
+        });
 
         // Usage
         saveUsageEvent(vmInstance);
@@ -5504,8 +5631,10 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 throw new InvalidParameterValueException(String.format("Installing from ISO requires an ISO that is bootable: %s", template));
             }
 
-            // Check templates permissions
-            _accountMgr.checkAccess(owner, AccessType.UseEntry, false, template);
+            // A volume or snapshot is a disk its owner has already; only a new disk needs the permission to launch from the template
+            if (volume == null && snapshot == null) {
+                _accountMgr.checkAccess(owner, AccessType.UseEntry, false, template);
+            }
 
             // check if the user data is correct
             userData = userDataManager.validateFinalizedUserData(userData);
@@ -5972,6 +6101,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                                   final Map<String, Map<Integer, String>> extraDhcpOptionMap, final Map<Long, DiskOffering> dataDiskTemplateToDiskOfferingMap,
                                   final Map<String, String> userVmOVFPropertiesMap, final VirtualMachine.PowerState powerState, final boolean dynamicScalingEnabled, String vmType, final Long rootDiskOfferingId, final Long rootDiskKmsKeyId, String sshkeypairs,
                                   List<VmDiskInfo> dataDiskInfoList, Volume volume, Snapshot snapshot) throws InsufficientCapacityException {
+        VmDetailConstants.checkNames(customParameters);
         long selectedGuestOsId = guestOsId != null ? guestOsId : template.getGuestOSId();
         UserVmVO vm = new UserVmVO(id, instanceName, displayName, template.getId(), hypervisorType, selectedGuestOsId, offering.isOfferHA(),
                 offering.getLimitCpuUse(), owner.getDomainId(), owner.getId(), userId, offering.getId(), userData, userDataId, userDataDetails, hostName);
@@ -6012,7 +6142,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             // already verified for positive number
             rootDiskSize = Long.parseLong(customParameters.get(VmDetailConstants.ROOT_DISK_SIZE));
 
-            VMTemplateVO templateVO = _templateDao.findById(template.getId());
+            VMTemplateVO templateVO = _templateDao.findByIdIncludingRemoved(template.getId());
             if (templateVO == null) {
                 InvalidParameterValueException ipve = new InvalidParameterValueException("Unable to look up template by id " + template.getId());
                 ipve.add(VirtualMachine.class, vm.getUuid());
@@ -6071,7 +6201,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
         persistVMDeployAsIsProperties(vm, userVmOVFPropertiesMap);
 
-        _vmDao.saveDetails(vm, hiddenDeployDetails(customParameters));
+        _vmDao.saveDetailsOfNewInstance(vm, hiddenDeployDetails(customParameters));
         if (!isImport) {
             logger.debug("Allocating in the DB for vm");
             DataCenterDeployment plan = new DataCenterDeployment(zone.getId());
@@ -7283,13 +7413,15 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
         Account owner = _accountMgr.getAccount(vm.getAccountId());
 
-        ServiceOfferingVO offering = serviceOfferingDao.findByIdIncludingRemoved(vm.getId(), vm.getServiceOfferingId());
+        // until the counts are decremented, a recalculation of them takes the destroyed Instance from the reservations, which name it
+        ServiceOfferingVO reservedOffering = serviceOfferingDao.findByIdIncludingRemoved(vm.getId(), vm.getServiceOfferingId());
+        ServiceOfferingVO lastOffering = null;
 
         try (CheckedReservation vmReservation = new CheckedReservation(owner, ResourceType.user_vm, vmId, null, -1L, reservationDao, resourceLimitService);
-             CheckedReservation cpuReservation = new CheckedReservation(owner, ResourceType.cpu, vmId, null, -1 * Long.valueOf(offering.getCpu()), reservationDao, resourceLimitService);
-             CheckedReservation memReservation = new CheckedReservation(owner, ResourceType.memory, vmId, null, -1 * Long.valueOf(offering.getRamSize()), reservationDao, resourceLimitService);
-             CheckedReservation gpuReservation = offering.getGpuCount() != null && offering.getGpuCount() > 0 ?
-                     new CheckedReservation(owner, ResourceType.gpu, vmId, null, -1 * Long.valueOf(offering.getGpuCount()), reservationDao, resourceLimitService) : null;
+             CheckedReservation cpuReservation = new CheckedReservation(owner, ResourceType.cpu, vmId, null, -1 * Long.valueOf(reservedOffering.getCpu()), reservationDao, resourceLimitService);
+             CheckedReservation memReservation = new CheckedReservation(owner, ResourceType.memory, vmId, null, -1 * Long.valueOf(reservedOffering.getRamSize()), reservationDao, resourceLimitService);
+             CheckedReservation gpuReservation = reservedOffering.getGpuCount() != null && reservedOffering.getGpuCount() > 0 ?
+                     new CheckedReservation(owner, ResourceType.gpu, vmId, null, -1 * Long.valueOf(reservedOffering.getGpuCount()), reservationDao, resourceLimitService) : null;
         ) {
             try {
                 VirtualMachineEntity vmEntity = _orchSrvc.getVirtualMachine(vm.getUuid());
@@ -7311,13 +7443,14 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 }
 
                 if (vmState != State.Error) {
-                    // Get serviceOffering and template for Virtual Machine
-                    VMTemplateVO template = _templateDao.findByIdIncludingRemoved(vm.getTemplateId());
+                    // the size and the offering are final only now: until the Instance left Stopped, either could change
+                    UserVmVO destroyedVm = _vmDao.findByIdIncludingRemoved(vmId);
+                    lastOffering = serviceOfferingDao.findByIdIncludingRemoved(destroyedVm.getId(), destroyedVm.getServiceOfferingId());
+                    VMTemplateVO template = _templateDao.findByIdIncludingRemoved(destroyedVm.getTemplateId());
                     //Update Resource Count for the given account
-                    resourceCountDecrement(vm.getAccountId(), vm.isDisplayVm(), offering, template,
+                    resourceCountDecrement(destroyedVm.getAccountId(), destroyedVm.isDisplayVm(), lastOffering, template,
                             (VALIDATION_VM.equals(vm.getUserVmType()) && EnforceResourceLimitOnValidationVm.valueIn(owner.getAccountId())));
                 }
-                return _vmDao.findById(vmId);
             } else {
                 CloudRuntimeException ex = new CloudRuntimeException("Failed to destroy vm with specified vmId");
                 ex.addProxyObject(vm.getUuid(), "vmId");
@@ -7327,6 +7460,24 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 throw new CloudRuntimeException("Failed to destroy vm with specified vmId", e);
         }
 
+        if (lastOffering != null && !VirtualMachineManager.ResourceCountRunningVMsonly.value()
+                && !VirtualMachineManager.isSameComputeOffering(reservedOffering, lastOffering)) {
+            recalculateCountsOfDestroyedVm(vm);
+        }
+        return _vmDao.findById(vmId);
+    }
+
+    /**
+     * Corrects the counts that a recalculation may have stored with the size reserved for the Instance, when another one was decremented.
+     */
+    private void recalculateCountsOfDestroyedVm(UserVmVO vm) {
+        try {
+            for (ResourceType type : List.of(ResourceType.cpu, ResourceType.memory, ResourceType.gpu)) {
+                resourceLimitService.recalculateAccountResourceCount(vm.getAccountId(), type, null);
+            }
+        } catch (RuntimeException e) {
+            logger.warn("Unable to recalculate the resource counts of the owner of {} after it was destroyed; the periodic recalculation corrects them", vm, e);
+        }
     }
 
     @Override
@@ -7533,6 +7684,11 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
     @Override
     public String finalizeUserData(String userData, Long userDataId, VirtualMachineTemplate template) {
+        if (template != null && template.getUserDataId() != null && userDataDao.findById(template.getUserDataId()) == null
+                && _templateDao.findById(template.getId()) == null) {
+            // the user data of a removed template may be removed too, and a disk made from the template still deploys
+            template = null;
+        }
         if (StringUtils.isEmpty(userData) && userDataId == null && (template == null || template.getUserDataId() == null)) {
             return null;
         }
@@ -7608,21 +7764,55 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
     }
 
-    /**
-     * Refuses an offering that cannot run a disk of the template ({@link GpuImages}); the root admin is never refused.
-     *
-     * @param newDisk whether the disk is new from the template, rather than one that exists
-     */
-    void checkGpuImage(VirtualMachineTemplate template, ServiceOffering offering, boolean newDisk) {
-        if (template == null || offering == null || _accountMgr.isRootAdmin(CallContext.current().getCallingAccountId())) {
+    @Override
+    public void checkGpuImage(String image, String disk, ServiceOffering offering) {
+        if (offering == null || _accountMgr.isRootAdmin(CallContext.current().getCallingAccountId())) {
             return;
         }
-        ResourceTag tag = resourceTagDao.findByKey(template.getId(), ResourceTag.ResourceObjectType.Template, GpuImages.TAG);
-        String name = StringUtils.isNotBlank(template.getDisplayText()) ? template.getDisplayText() : template.getName();
-        String refusal = GpuImages.refusal(GpuImages.typesOf(tag == null ? null : tag.getValue()), offering, newDisk, name);
+        String refusal = GpuImages.refusal(image, offering, GpuImages.hostTagsByImage(GpuImageHostTags.value()), disk);
         if (refusal != null) {
             throw new InvalidParameterValueException(refusal);
         }
+    }
+
+    /** An Instance has two root volumes while a reinstall replaces one by the other. */
+    private void checkGpuImageOfRootVolumes(VirtualMachine vm, ServiceOffering offering) {
+        List<VolumeVO> roots = _volsDao.findByInstanceAndType(vm.getId(), Volume.Type.ROOT);
+        if (roots.isEmpty()) {
+            checkGpuImage(null, String.format("Instance %s, which has no root volume,", vm.getUuid()), offering);
+        }
+        for (VolumeVO root : roots) {
+            checkGpuImage(diskGpuImageDao.ofVolume(root.getId()), String.format("Volume %s", root.getName()), offering);
+        }
+    }
+
+    /**
+     * Every change of a stopped Instance's compute offering or of its root volumes locks the Instance's row, and then reads what it is
+     * checked against, in the transaction that writes it; otherwise two of them, or one of them and a start, would each be checked against
+     * what the other replaces. The lock is to be the first statement of the transaction: a consistent read before it would fix what the
+     * later reads see.
+     */
+    private VMInstanceVO lockInstance(long vmId) {
+        VMInstanceVO vm = _vmInstanceDao.lockRow(vmId, true);
+        if (vm == null) {
+            throw new CloudRuntimeException(String.format("Instance with ID %d no longer exists", vmId));
+        }
+        return vm;
+    }
+
+    /**
+     * The resource counts that an Instance's CPU, memory and GPUs are in are those of its owner and of the tags of its template, and none
+     * when it is not displayed.
+     */
+    private void refuseIfCountedElsewhereMeanwhile(VirtualMachine read, VirtualMachine locked) {
+        if (!VirtualMachineManager.ResourceCountRunningVMsonly.value() && (read.getAccountId() != locked.getAccountId()
+                || read.getTemplateId() != locked.getTemplateId() || read.isDisplay() != locked.isDisplay())) {
+            throw new InvalidParameterValueException(String.format("The owner, Template or display of Instance %s was changed meanwhile, please try again", read.getUuid()));
+        }
+    }
+
+    private static String nameOf(VirtualMachineTemplate template) {
+        return String.format("Template %s", StringUtils.isNotBlank(template.getDisplayText()) ? template.getDisplayText() : template.getName());
     }
 
     private void verifyTemplate(BaseDeployVMCmd cmd, VirtualMachineTemplate template, Long serviceOfferingId) {
@@ -7734,7 +7924,13 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             throw new InvalidParameterValueException("Unable to use template " + templateId);
         }
         verifyTemplate(cmd, template, serviceOfferingId);
-        checkGpuImage(template, serviceOffering, volume == null && snapshot == null);
+        if (volume != null) {
+            checkGpuImage(diskGpuImageDao.ofVolume(volume.getId()), String.format("Volume %s", volume.getName()), serviceOffering);
+        } else if (snapshot != null) {
+            checkGpuImage(diskGpuImageDao.ofSnapshot(snapshot.getId()), String.format("Snapshot %s", snapshot.getName()), serviceOffering);
+        } else {
+            checkGpuImage(diskGpuImageDao.ofTemplate(template.getId()), nameOf(template), serviceOffering);
+        }
         Long requestedPodId = cmd instanceof DeployVMCmdByAdmin ? ((DeployVMCmdByAdmin)cmd).getPodId() : null;
         Long requestedClusterId = cmd instanceof DeployVMCmdByAdmin ? ((DeployVMCmdByAdmin)cmd).getClusterId() : null;
         if (volume != null && startsFromVolumeByPlacement(volume.getId(), cmd.getStartVm() && !blankInstance, requestedPodId, requestedClusterId, cmd.getHostId())) {
@@ -8085,7 +8281,12 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 boolean validXenOrVmwareConfiguration = isValidXenOrVmwareConfiguration(cfg, allowedKeyList);
                 String[] paramArray = cfg.split("=");
                 if (validXenOrVmwareConfiguration && paramArray.length == 2) {
-                    vmInstanceDetailsDao.addDetail(vm.getId(), paramArray[0].trim(), paramArray[1].trim(), true);
+                    String name = paramArray[0].trim();
+                    VmDetailConstants.checkNames(Map.of(name, paramArray[1]));
+                    if (VmDetailConstants.sizeDetail(name) != null || VmDetailConstants.isLifecycleState(name) || VmDetailConstants.isNamingDetail(name)) {
+                        throw new InvalidParameterValueException(String.format("The detail %s of an Instance is no extra configuration", name));
+                    }
+                    vmInstanceDetailsDao.addDetail(vm.getId(), name, paramArray[1].trim(), true);
                 } else {
                     throw new CloudRuntimeException("Extra config " + cfg + " is not on the list of allowed keys for VMware hypervisor hosts.");
                 }
@@ -8326,6 +8527,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     // for example, minIops and maxIops should either both be specified or neither be specified and,
     // if specified, minIops should be <= maxIops
     private void verifyDetails(Map<String,String> details) {
+        VmDetailConstants.checkNames(details);
         if (details != null) {
             String minIops = details.get(MIN_IOPS);
             String maxIops = details.get(MAX_IOPS);
@@ -9309,6 +9511,12 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 Transaction.execute(new TransactionCallbackNoReturn() {
                     @Override
                     public void doInTransactionWithoutResult(TransactionStatus status) {
+                        VMInstanceVO lockedInstance = lockInstance(vmId);
+                        refuseIfCountedElsewhereMeanwhile(vm, lockedInstance);
+                        if (!isResourceCountRunningVmsOnlyEnabled() && !VirtualMachineManager.isSameComputeOffering(offering,
+                                serviceOfferingDao.findByIdIncludingRemoved(lockedInstance.getId(), lockedInstance.getServiceOfferingId()))) {
+                            throw new InvalidParameterValueException(String.format("The compute offering of Instance %s was changed meanwhile, please try again", vm.getUuid()));
+                        }
                         executeStepsToChangeOwnershipOfVm(cmd, caller, oldAccount, newAccount, vm, offering, volumes, template, domainId);
                         if (names.getPrefix() != null) {
                             vmInstanceDetailsDao.addDetail(vm.getId(), VmDetailConstants.SSH_NAME_PREFIX, names.getPrefix(), false);
@@ -10198,9 +10406,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 throw new InvalidParameterValueException("Cannot find template with ID " + newTemplateId);
             }
         } else {
-            template = _templateDao.findById(vm.getTemplateId());
+            template = getRestoreVirtualMachineTemplate(caller, null, _volsDao.findByInstanceAndType(vmId, Volume.Type.ROOT), vm);
             if (template == null) {
-                throw new InvalidParameterValueException("Cannot find template linked with VM");
+                throw new InvalidParameterValueException("Can not find root volume for VM " + vm.getUuid());
             }
         }
         DiskOffering diskOffering = rootDiskOfferingId != null ? validateAndGetDiskOffering(rootDiskOfferingId, vm, caller) : null;
@@ -10256,7 +10464,10 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             //newTemplateId can be either template or ISO id. In the following snippet based on the vm deployment (from template or ISO) it is handled accordingly
             if (newTemplateId != null) {
                 template = _templateDao.findById(newTemplateId);
-                _accountMgr.checkAccess(caller, null, true, template);
+                // whoever has the root volume has what its template holds
+                if (!newTemplateId.equals(root.getTemplateId())) {
+                    _accountMgr.checkAccess(caller, null, true, template);
+                }
                 if (isISO) {
                     if (!template.getFormat().equals(ImageFormat.ISO)) {
                         throw new InvalidParameterValueException("VM has been created using an ISO therefore it can not be re-installed with a template");
@@ -10310,7 +10521,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             needRestart = true;
         }
 
-        VMTemplateVO currentTemplate = _templateDao.findById(vm.getTemplateId());
+        VMTemplateVO currentTemplate = _templateDao.findByIdIncludingRemoved(vm.getTemplateId());
         List<VolumeVO> rootVols = _volsDao.findByInstanceAndType(vmId, Volume.Type.ROOT);
         if (rootVols.isEmpty()) {
             InvalidParameterValueException ex = new InvalidParameterValueException("Can not find root volume for VM " + vm.getUuid());
@@ -10330,9 +10541,10 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
 
         VMTemplateVO template = getRestoreVirtualMachineTemplate(caller, newTemplateId, rootVols, vm);
-        if (newTemplateId != null && template.getId() != vm.getTemplateId()) {
-            // the new root is made from the new template: it must suit the offering as a new Instance's does
-            checkGpuImage(template, serviceOfferingDao.findByIdIncludingRemoved(vm.getId(), vm.getServiceOfferingId()), true);
+        // a root made from another template must suit the offering as a new Instance's does
+        final boolean checksGpuImage = newTemplateId != null && !Objects.equals(template.getId(), GpuImages.templateIdOf(rootVols));
+        if (checksGpuImage) {
+            checkGpuImage(diskGpuImageDao.ofTemplate(template.getId()), nameOf(template), serviceOfferingDao.findByIdIncludingRemoved(vm.getId(), vm.getServiceOfferingId()));
         }
         DiskOffering diskOffering = rootDiskOfferingId != null ? _diskOfferingDao.findById(rootDiskOfferingId) : null;
 
@@ -10361,6 +10573,11 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 Pair<UserVmVO, Volume> vmAndNewVol = Transaction.execute(new TransactionCallbackWithException<Pair<UserVmVO, Volume>, CloudRuntimeException>() {
                     @Override
                     public Pair<UserVmVO, Volume> doInTransaction(final TransactionStatus status) throws CloudRuntimeException {
+                        VMInstanceVO lockedInstance = lockInstance(vmId);
+                        if (checksGpuImage) {
+                            checkGpuImage(diskGpuImageDao.ofTemplate(template.getId()), nameOf(template),
+                                    serviceOfferingDao.findByIdIncludingRemoved(lockedInstance.getId(), lockedInstance.getServiceOfferingId()));
+                        }
                         Long templateId = root.getTemplateId();
                         boolean isISO = false;
                         if (templateId == null) {
@@ -10386,6 +10603,17 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                             updateVMDynamicallyScalabilityUsingTemplate(userVm, newTemplateId);
                         } else {
                             newVol = volumeMgr.allocateDuplicateVolume(root, diskOffering, null);
+                            if (!isISO && userVm.getTemplateId() != templateId) {
+                                userVm.setGuestOSId(template.getGuestOSId());
+                                userVm.setTemplateId(templateId);
+                                updateVMDynamicallyScalabilityUsingTemplate(userVm, templateId);
+                            }
+                        }
+
+                        if (currentTemplate.getId() != template.getId() && VirtualMachine.Type.User.equals(userVm.type) && !VirtualMachineManager.ResourceCountRunningVMsonly.value()) {
+                            ServiceOfferingVO serviceOffering = serviceOfferingDao.findByIdIncludingRemoved(lockedInstance.getId(), lockedInstance.getServiceOfferingId());
+                            _resourceLimitMgr.updateVmResourceCountForTemplateChange(lockedInstance.getAccountId(), lockedInstance.isDisplay(), serviceOffering,
+                                    currentTemplate, template);
                         }
 
                         getRootVolumeSizeForVmRestore(newVol, template, userVm, diskOffering, details, true);
@@ -10426,11 +10654,6 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 internalBackupService.prepareVolumeForDetach(root, vm);
                 _volsDao.detachVolume(root.getId());
                 destroyVolumeInContext(vm, Volume.State.Allocated.equals(root.getState()) || expunge, root);
-
-                if (currentTemplate.getId() != template.getId() && VirtualMachine.Type.User.equals(vm.type) && !VirtualMachineManager.ResourceCountRunningVMsonly.value()) {
-                    ServiceOfferingVO serviceOffering = serviceOfferingDao.findById(vm.getId(), vm.getServiceOfferingId());
-                    _resourceLimitMgr.updateVmResourceCountForTemplateChange(vm.getAccountId(), vm.isDisplay(), serviceOffering, currentTemplate, template);
-                }
 
                 // For VMware hypervisor since the old root volume is replaced by the new root volume, force expunge old root volume if it has been created in storage
                 if (vm.getHypervisorType() == HypervisorType.VMware) {
@@ -10815,7 +11038,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 EnforceStrictResourceLimitHostTagCheck, StrictHostTags, AllowUserForceStopVm, VmDistinctHostNameScope,
                 VmwareAdditionalDetailsFromOvaEnabled, VmwareAllowedAdditionalDetailsFromOva, AllowDifferentHostTagsOfferingsForVmScale,
                 AutoMigrateVmOnLiveScaleInsufficientCapacity, EnforceResourceLimitOnValidationVm, VmPoolVcpuStep, VmRootDiskSizeDefault, VmRootDiskSizeMin,
-                ExpungeOnDestroy};
+                ExpungeOnDestroy, GpuImageHostTags};
     }
 
     @Override
@@ -11015,8 +11238,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             Pair<Boolean, String> result = _itMgr.unmanage(vm.getUuid(), paramHostId);
             if (result.first()) {
                 cleanupUnmanageVMResources(vm);
-                unmanageVMFromDB(vm.getId());
-                publishUnmanageVMUsageEvents(vm, volumes);
+                ServiceOfferingVO offering = unmanageVMFromDB(vm.getId());
+                publishUnmanageVMUsageEvents(vm, offering, volumes);
             } else {
                 throw new CloudRuntimeException("Error while unmanaging VM: " + vm.getUuid());
             }
@@ -11202,7 +11425,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             Type type = new TypeToken<Map<String, String>>(){}.getType();
             Map<String, String> vmDetailsFromBackup = new Gson().fromJson(vmSettingsFromBackup, type);
             for (Entry<String, String> entry : vmDetailsFromBackup.entrySet()) {
-                if (!details.containsKey(entry.getKey()) && !VmDetailConstants.isNamingDetail(entry.getKey())) {
+                if (!details.containsKey(entry.getKey()) && !VmDetailConstants.isNamingDetail(entry.getKey()) && VmDetailConstants.isAllowedName(entry.getKey())) {
                     vmVO.setDetail(entry.getKey(), entry.getValue());
                 }
             }
@@ -11270,9 +11493,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     /*
         Generate usage events related to unmanaging a VM
      */
-    void publishUnmanageVMUsageEvents(UserVmVO vm, List<VolumeVO> volumes) {
+    void publishUnmanageVMUsageEvents(UserVmVO vm, ServiceOfferingVO offering, List<VolumeVO> volumes) {
         postProcessingUnmanageVMVolumes(volumes, vm);
-        postProcessingUnmanageVM(vm);
+        postProcessingUnmanageVM(vm, offering);
     }
 
     /*
@@ -11283,14 +11506,24 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         removeVMFromAffinityGroups(vm.getId());
     }
 
-    void unmanageVMFromDB(long vmId) {
-        VMInstanceVO vm = _vmInstanceDao.findById(vmId);
+    /**
+     * @return the compute offering of the Instance, with the size that it had when it left management
+     */
+    ServiceOfferingVO unmanageVMFromDB(long vmId) {
         // the Instance leaves management without a state transition, and a removal of all its details keeps its lifecycle state
         vmLeaseManager.endSession(vmId);
-        vmInstanceDetailsDao.removeDetails(vmId);
-        vm.setState(State.Expunging);
-        vm.setRemoved(new Date());
-        _vmInstanceDao.update(vm.getId(), vm);
+        return Transaction.execute(new TransactionCallback<ServiceOfferingVO>() {
+            @Override
+            public ServiceOfferingVO doInTransaction(TransactionStatus status) {
+                VMInstanceVO vm = lockInstance(vmId);
+                ServiceOfferingVO offering = serviceOfferingDao.findByIdIncludingRemoved(vm.getId(), vm.getServiceOfferingId());
+                vmInstanceDetailsDao.removeDetails(vmId);
+                vm.setState(State.Expunging);
+                vm.setRemoved(new Date());
+                _vmInstanceDao.update(vm.getId(), vm);
+                return offering;
+            }
+        });
     }
 
     /*
@@ -11309,8 +11542,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     /*
         Decrement VM resources and generate usage events after unmanaging VM
      */
-    private void postProcessingUnmanageVM(UserVmVO vm) {
-        ServiceOfferingVO offering = serviceOfferingDao.findById(vm.getServiceOfferingId());
+    private void postProcessingUnmanageVM(UserVmVO vm, ServiceOfferingVO offering) {
         VMTemplateVO template = _templateDao.findByIdIncludingRemoved(vm.getTemplateId());
         // First generate a VM stop event if the VM was not stopped already
         boolean resourceNotDecremented = true;
@@ -11519,7 +11751,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             Type type = new com.google.common.reflect.TypeToken<Map<String, String>>(){}.getType();
             Map<String, String> vmDetailsFromBackup = new Gson().fromJson(vmSettingsFromBackup, type);
             for (Entry<String, String> entry : vmDetailsFromBackup.entrySet()) {
-                if (!detailsFromBackup.containsKey(entry.getKey()) && !VmDetailConstants.isNamingDetail(entry.getKey())) {
+                if (!detailsFromBackup.containsKey(entry.getKey()) && !VmDetailConstants.isNamingDetail(entry.getKey()) && VmDetailConstants.isAllowedName(entry.getKey())) {
                     vmVO.setDetail(entry.getKey(), entry.getValue());
                 }
             }

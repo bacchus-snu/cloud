@@ -39,6 +39,7 @@ import javax.inject.Inject;
 import com.cloud.network.PublicIpQuarantine;
 import com.cloud.network.dao.PublicIpQuarantineDao;
 import com.cloud.network.vo.PublicIpQuarantineVO;
+import com.cloud.storage.dao.DiskGpuImageDao;
 import com.cloud.user.UserVO;
 import org.apache.cloudstack.acl.RoleService;
 import org.apache.cloudstack.acl.RoleVO;
@@ -333,6 +334,7 @@ import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.BucketDao;
 import com.cloud.storage.dao.DiskOfferingDao;
 import com.cloud.storage.dao.GuestOSDao;
+import com.cloud.storage.dao.SnapshotDao;
 import com.cloud.storage.dao.StoragePoolHostDao;
 import com.cloud.storage.dao.StoragePoolTagsDao;
 import com.cloud.storage.dao.VMTemplateDao;
@@ -574,6 +576,12 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
 
     @Inject
     VolumeDao volumeDao;
+
+    @Inject
+    SnapshotDao snapshotDao;
+
+    @Inject
+    DiskGpuImageDao diskGpuImageDao;
 
     @Inject
     ResourceIconDao resourceIconDao;
@@ -4491,45 +4499,35 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
                     srvOffrDomainDetailSearch.entity().getName(), serviceOfferingSearch.entity().setString(ApiConstants.DOMAIN_ID));
         }
 
-        // A user Instance's disk, or a new one from the given template, picks the offerings by the GPUs its template is made for
+        // A user Instance's disk, or that of a new one from the given source, picks the offerings by the GPU image it holds
         // (GpuImages); that replaces the host tags the current offering has, which would keep a GPU Instance from CPUs.
-        VMTemplateVO imageTemplate = null;
-        boolean newDisk = false;
+        boolean filterByImage = false;
+        String image = null;
         if (vmInstance != null && vmInstance.getType() == VirtualMachine.Type.User) {
-            imageTemplate = _templateDao.findByIdIncludingRemoved(vmInstance.getTemplateId());
-        } else if (vmInstance == null && cmd.getTemplateId() != null) {
-            imageTemplate = _templateDao.findByIdIncludingRemoved(cmd.getTemplateId());
-            if (imageTemplate == null) {
-                throw new InvalidParameterValueException("Unable to find template with the specified ID");
-            }
-            if (caller.getType() != Account.Type.ADMIN) {
-                accountMgr.checkAccess(caller, null, false, imageTemplate);
-            }
-            newDisk = true;
+            filterByImage = true;
+            Set<String> images = new HashSet<>();
+            volumeDao.findByInstanceAndType(vmId, Volume.Type.ROOT).forEach(root -> images.add(diskGpuImageDao.ofVolume(root.getId())));
+            image = images.size() == 1 ? images.iterator().next() : null;
+        } else if (vmInstance == null && (cmd.getTemplateId() != null || cmd.getVolumeId() != null || cmd.getSnapshotId() != null)) {
+            filterByImage = true;
+            image = findGpuImageOfNewInstance(cmd, caller);
         }
-        List<String> imageGpuTypes = new ArrayList<>();
-        if (imageTemplate != null) {
-            ResourceTag imageTag = resourceTagDao.findByKey(imageTemplate.getId(), ResourceTag.ResourceObjectType.Template, GpuImages.TAG);
-            imageGpuTypes.addAll(GpuImages.typesOf(imageTag == null ? null : imageTag.getValue()));
-            if (imageGpuTypes.isEmpty()) {
+        List<String> imageHostTags = new ArrayList<>();
+        if (filterByImage) {
+            imageHostTags.addAll(GpuImages.hostTagsByImage(UserVmManager.GpuImageHostTags.value()).getOrDefault(image, Collections.emptySet()));
+            if (imageHostTags.isEmpty()) {
                 serviceOfferingSearch.and("imageNoGpu", serviceOfferingSearch.entity().getVgpuProfileId(), Op.NULL);
             } else {
-                if (newDisk) {
-                    serviceOfferingSearch.and("imageGpu", serviceOfferingSearch.entity().getVgpuProfileId(), Op.NNULL);
-                    serviceOfferingSearch.and().op("imageGpuType0", serviceOfferingSearch.entity().getHostTag(), Op.FIND_IN_SET);
-                } else {
-                    serviceOfferingSearch.and().op("imageNoGpu", serviceOfferingSearch.entity().getVgpuProfileId(), Op.NULL);
-                    serviceOfferingSearch.or("imageGpuType0", serviceOfferingSearch.entity().getHostTag(), Op.FIND_IN_SET);
-                }
-                for (int i = 1; i < imageGpuTypes.size(); i++) {
-                    serviceOfferingSearch.or("imageGpuType" + i, serviceOfferingSearch.entity().getHostTag(), Op.FIND_IN_SET);
+                serviceOfferingSearch.and().op("imageNoGpu", serviceOfferingSearch.entity().getVgpuProfileId(), Op.NULL);
+                for (int i = 0; i < imageHostTags.size(); i++) {
+                    serviceOfferingSearch.or("imageHostTag" + i, serviceOfferingSearch.entity().getHostTag(), Op.FIND_IN_SET);
                 }
                 serviceOfferingSearch.cp();
             }
         }
 
         List<String> hostTags = new ArrayList<>();
-        if (currentVmOffering != null && imageTemplate == null) {
+        if (currentVmOffering != null && !filterByImage) {
             hostTags.addAll(com.cloud.utils.StringUtils.csvTagsToList(currentVmOffering.getHostTag()));
             if (UserVmManager.AllowDifferentHostTagsOfferingsForVmScale.value()) {
                 addVmCurrentClusterHostTags(vmInstance, hostTags);
@@ -4693,14 +4691,42 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
             }
         }
 
-        for (int i = 0; i < imageGpuTypes.size(); i++) {
-            sc.setParameters("imageGpuType" + i, imageGpuTypes.get(i));
+        for (int i = 0; i < imageHostTags.size(); i++) {
+            sc.setParameters("imageHostTag" + i, imageHostTags.get(i));
         }
 
         Pair<List<ServiceOfferingVO>, Integer> uniquePair = _srvOfferingDao.searchAndCount(sc, searchFilter);
         Integer count = uniquePair.second();
         List<Long> offeringIds = uniquePair.first().stream().map(ServiceOfferingVO::getId).collect(Collectors.toList());
         return new Pair<>(offeringIds, count);
+    }
+
+    /** @return the GPU image of the disk a new Instance starts from, or null for a disk without one; a volume or snapshot goes before a template */
+    private String findGpuImageOfNewInstance(ListServiceOfferingsCmd cmd, Account caller) {
+        if (cmd.getVolumeId() != null) {
+            VolumeVO volume = volumeDao.findById(cmd.getVolumeId());
+            if (volume == null) {
+                throw new InvalidParameterValueException("Unable to find volume with the specified ID");
+            }
+            accountMgr.checkAccess(caller, null, true, volume);
+            return diskGpuImageDao.ofVolume(volume.getId());
+        }
+        if (cmd.getSnapshotId() != null) {
+            SnapshotVO snapshot = snapshotDao.findById(cmd.getSnapshotId());
+            if (snapshot == null) {
+                throw new InvalidParameterValueException("Unable to find snapshot with the specified ID");
+            }
+            accountMgr.checkAccess(caller, null, true, snapshot);
+            return diskGpuImageDao.ofSnapshot(snapshot.getId());
+        }
+        VMTemplateVO template = _templateDao.findByIdIncludingRemoved(cmd.getTemplateId());
+        if (template == null) {
+            throw new InvalidParameterValueException("Unable to find template with the specified ID");
+        }
+        if (caller.getType() != Account.Type.ADMIN) {
+            accountMgr.checkAccess(caller, null, false, template);
+        }
+        return diskGpuImageDao.ofTemplate(template.getId());
     }
 
     protected void addVmCurrentClusterHostTags(VMInstanceVO vmInstance, List<String> hostTags) {

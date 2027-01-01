@@ -17,7 +17,7 @@
 
 // Only the snapshot of a disk made from a template can boot an Instance, and only once it is backed up.
 export function canDeployFromSnapshot (snapshot) {
-  return !!snapshot && snapshot.state === 'BackedUp' && snapshot.volumetype === 'ROOT'
+  return !!snapshot && snapshot.state === 'BackedUp' && !!snapshot.templateid
 }
 
 export function canDeployFromVolume (volume) {

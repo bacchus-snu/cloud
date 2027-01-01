@@ -118,6 +118,11 @@ public class MockResourceLimitManagerImpl extends ManagerBase implements Resourc
     }
 
     @Override
+    public long recalculateAccountResourceCount(long accountId, ResourceType type, String tag) {
+        return 0;
+    }
+
+    @Override
     public void checkWithinQuota(Account owner, ServiceOffering offering, VirtualMachineTemplate template) {
     }
 

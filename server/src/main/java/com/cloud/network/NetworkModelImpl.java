@@ -20,9 +20,11 @@ package com.cloud.network;
 import static com.cloud.network.Network.Service.SecurityGroup;
 
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -44,6 +46,8 @@ import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
 import org.apache.cloudstack.lb.dao.ApplicationLoadBalancerRuleDao;
 import org.apache.cloudstack.network.NetworkPermissionVO;
 import org.apache.cloudstack.network.dao.NetworkPermissionDao;
+import org.apache.commons.codec.digest.HmacAlgorithms;
+import org.apache.commons.codec.digest.HmacUtils;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 
@@ -2922,6 +2926,12 @@ public class NetworkModelImpl extends ManagerBase implements NetworkModel, Confi
 
         addUserDataDetailsToCommand(vmData, userDataDetails);
 
+        // after the user data details: of two entries of one name a guest reads the later
+        String metricsTokenSecret = org.apache.commons.lang3.StringUtils.trimToNull(VmMetricsTokenSecret.value());
+        if (metricsTokenSecret != null && vmUuid != null) {
+            vmData.add(new String[]{METATDATA_DIR, METRICS_TOKEN_FILE, metricsToken(metricsTokenSecret, vmUuid)});
+        }
+
         String publicIpAddress = guestIpAddress;
         String publicHostName = com.cloud.utils.StringUtils.unicodeEscape(vmHostName);
 
@@ -2995,6 +3005,11 @@ public class NetworkModelImpl extends ManagerBase implements NetworkModel, Confi
         return vmData;
     }
 
+    private static String metricsToken(String secret, String vmUuid) {
+        byte[] mac = new HmacUtils(HmacAlgorithms.HMAC_SHA_256, secret.getBytes(StandardCharsets.UTF_8)).hmac(vmUuid);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(mac);
+    }
+
     protected void addUserDataDetailsToCommand(List<String[]> vmData, String userDataDetails) {
         if(userDataDetails != null && !userDataDetails.isEmpty()) {
             userDataDetails = userDataDetails.substring(1, userDataDetails.length()-1);
@@ -3014,7 +3029,7 @@ public class NetworkModelImpl extends ManagerBase implements NetworkModel, Confi
 
     @Override
     public ConfigKey<?>[] getConfigKeys() {
-        return new ConfigKey<?>[] {MACIdentifier, AdminIsAllowedToDeployAnywhere};
+        return new ConfigKey<?>[] {MACIdentifier, AdminIsAllowedToDeployAnywhere, VmMetricsTokenSecret};
     }
 
     @Override

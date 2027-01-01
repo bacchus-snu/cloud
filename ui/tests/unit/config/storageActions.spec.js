@@ -80,8 +80,8 @@ const offeredSnapshot = (snapshot, apis = minimalUser.apis) => snapshotPage.acti
   .filter(action => !('show' in action) || action.show(snapshot, getters))
   .map(action => action.label)
 
-const backedUpRoot = { id: 's-1', name: 'ROOT-7-snapshot-0', state: 'BackedUp', volumetype: 'ROOT', volumeid: 'v-1', zoneid: 'z-1' }
-const backedUpData = { ...backedUpRoot, id: 's-2', volumetype: 'DATADISK' }
+const backedUpRoot = { id: 's-1', name: 'ROOT-7-snapshot-0', state: 'BackedUp', volumetype: 'ROOT', volumeid: 'v-1', templateid: 't-1', zoneid: 'z-1' }
+const backedUpData = { ...backedUpRoot, id: 's-2', volumetype: 'DATADISK', templateid: undefined }
 
 describe('renaming a volume or a snapshot', () => {
   it('is offered for a volume to every role, with a form of the name alone', () => {

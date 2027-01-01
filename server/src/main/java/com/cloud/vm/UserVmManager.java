@@ -26,6 +26,7 @@ import java.util.Set;
 
 import org.apache.cloudstack.api.BaseCmd.HTTPMethod;
 import org.apache.cloudstack.framework.config.ConfigKey;
+import org.apache.cloudstack.framework.config.ValidatedConfigKey;
 import org.apache.cloudstack.resourcelimit.Reserver;
 
 import com.cloud.agent.api.VolumeStatsEntry;
@@ -136,6 +137,11 @@ public interface UserVmManager extends UserVmService {
     ConfigKey<Boolean> EnforceResourceLimitOnValidationVm = new ConfigKey<Boolean>(
             "Advanced", Boolean.class, "enforce.resource.limit.on.backup.validation.vm", "false", "If set to true, validation VMs will be accounted in the resource limit of the " +
             "account/domain.", true, ConfigKey.Scope.Account);
+
+    ConfigKey<String> GpuImageHostTags = new ValidatedConfigKey<>(ConfigKey.CATEGORY_ADVANCED, String.class, "gpu.image.host.tags", "",
+            "For each GPU image, the host tags of the compute offerings with a GPU that run it, as image=tag,tag;image=tag. A disk of an image not named here, or "
+                    + "of none, runs on no offering with a GPU.",
+            true, ConfigKey.Scope.Global, null, GpuImages::parseHostTags);
 
     ConfigKey<Integer> VmPoolVcpuStep = new ConfigKey<>(ConfigKey.CATEGORY_ADVANCED, Integer.class, "vm.pool.vcpu.step", "2",
             "The vCPU count of an Instance without a vGPU profile must be a multiple of this value when it is deployed or scaled. " +
@@ -328,6 +334,14 @@ public interface UserVmManager extends UserVmService {
     void validatePoolVcpuStep(VirtualMachine.Type vmType, ServiceOffering offering, Integer vcpus, long domainId);
 
     /**
+     * @param image the GPU image the disk holds, or null for a disk without one
+     * @param disk what to call the disk in a refusal
+     * @throws com.cloud.exception.InvalidParameterValueException when the offering cannot run the disk ({@link GpuImages}), unless the
+     *         caller is a root admin
+     */
+    void checkGpuImage(String image, String disk, ServiceOffering offering);
+
+    /**
      * @param boundTemplateRoot whether the root disk default and minimum apply: the root volume is created from the template with a size a
      *        caller chooses, rather than being an existing volume, made from a snapshot, or re-created at a recorded size
      * @param domainId the owner's domain, whose {@link #VmRootDiskSizeDefault} and {@link #VmRootDiskSizeMin} bound a root created from a
@@ -344,7 +358,9 @@ public interface UserVmManager extends UserVmService {
     interface PreparedUpgrade {
         /**
          * Changes the Instance's offering, the disk offering of its root where the new offering gives one, and the resource counts that
-         * follow. Only the database is touched and nothing is reserved, so it may run inside the caller's transaction.
+         * follow. Only the database is touched and nothing is reserved, so it may run inside the caller's transaction, as the first thing in
+         * it: it locks the Instance's row, and before it writes it checks again that the Instance is stopped, that its offering is the one the
+         * change was prepared from, and its root volumes.
          */
         void apply();
 

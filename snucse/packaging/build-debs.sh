@@ -14,7 +14,9 @@
 #   MAVEN_OPTS    passed to Maven
 #   NODE_OPTIONS  passed to Node.js (the UI build); the default heap of 3 GiB
 #                 is what npm needs to install the UI's dependencies
-#   BUILD_MEMORY  memory limit of the build container
+#   BUILD_MEMORY  memory limit of the build container, swap included
+#   DPKG_DEB_THREADS_MAX  threads of dpkg-deb's compressor, which sizes itself by
+#                 the machine and not by that limit; set it with a small limit
 set -eu
 
 out=${1:?usage: build-debs.sh <output dir>}
@@ -34,7 +36,10 @@ if [ -n "${M2_REPO:-}" ]; then
 	set -- "$@" -v "$(cd "$M2_REPO" && pwd -P):/build/home/.m2/repository"
 fi
 if [ -n "${BUILD_MEMORY:-}" ]; then
-	set -- "$@" --memory "$BUILD_MEMORY"
+	set -- "$@" --memory "$BUILD_MEMORY" --memory-swap "$BUILD_MEMORY"
+fi
+if [ -n "${DPKG_DEB_THREADS_MAX:-}" ]; then
+	set -- "$@" -e DPKG_DEB_THREADS_MAX="$DPKG_DEB_THREADS_MAX"
 fi
 
 # Only the KVM system VM template is bundled.

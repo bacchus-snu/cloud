@@ -18,15 +18,18 @@
 import { canDeployFromSnapshot, canDeployFromVolume, deployableSnapshots, deployableVolumes } from '@/utils/deployImages'
 
 describe('the snapshots an Instance can be made from', () => {
-  const backedUpRoot = { id: 's-1', state: 'BackedUp', volumetype: 'ROOT' }
+  const backedUpRoot = { id: 's-1', state: 'BackedUp', volumetype: 'ROOT', templateid: 't-1' }
 
-  it('are the backed-up snapshots of a ROOT disk', () => {
+  it('are the backed-up snapshots of a disk made from a template, a ROOT disk or a former one', () => {
     expect(canDeployFromSnapshot(backedUpRoot)).toBe(true)
+    expect(canDeployFromSnapshot({ ...backedUpRoot, volumetype: 'DATADISK' })).toBe(true)
   })
 
-  it('are not the snapshots of a data disk', () => {
-    expect(canDeployFromSnapshot({ ...backedUpRoot, volumetype: 'DATADISK' })).toBe(false)
-    expect(canDeployFromSnapshot({ id: 's-1', state: 'BackedUp' })).toBe(false)
+  it('are not the snapshots of a disk made from no template, whatever its type', () => {
+    for (const volumetype of ['ROOT', 'DATADISK']) {
+      expect(canDeployFromSnapshot({ id: 's-1', state: 'BackedUp', volumetype })).toBe(false)
+      expect(canDeployFromSnapshot({ ...backedUpRoot, volumetype, templateid: '' })).toBe(false)
+    }
   })
 
   it('are not the snapshots that are not backed up', () => {
@@ -42,10 +45,10 @@ describe('the snapshots an Instance can be made from', () => {
 
   it('are picked from a list, in its order', () => {
     const list = [
-      { id: 'a', state: 'BackedUp', volumetype: 'ROOT' },
-      { id: 'b', state: 'BackedUp', volumetype: 'DATADISK' },
-      { id: 'c', state: 'Creating', volumetype: 'ROOT' },
-      { id: 'd', state: 'BackedUp', volumetype: 'ROOT' }
+      { id: 'a', state: 'BackedUp', templateid: 't-1' },
+      { id: 'b', state: 'BackedUp' },
+      { id: 'c', state: 'Creating', templateid: 't-1' },
+      { id: 'd', state: 'BackedUp', templateid: 't-2' }
     ]
     expect(deployableSnapshots(list).map(snapshot => snapshot.id)).toEqual(['a', 'd'])
     expect(deployableSnapshots([])).toEqual([])

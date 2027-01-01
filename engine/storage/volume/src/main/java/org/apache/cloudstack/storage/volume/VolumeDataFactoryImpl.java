@@ -103,7 +103,7 @@ public class VolumeDataFactoryImpl implements VolumeDataFactory {
             vol = VolumeObject.getVolumeObject(store, volumeVO);
         }
         if (vol.getTemplateId() != null) {
-            VMTemplateVO template = templateDao.findById(vol.getTemplateId());
+            VMTemplateVO template = templateDao.findByIdIncludingRemoved(vol.getTemplateId());
             if (template != null) {
                 vol.setDirectDownload(template.isDirectDownload());
             }

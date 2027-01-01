@@ -16,8 +16,14 @@
 // under the License.
 package com.cloud.vm;
 
+import java.text.Normalizer;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
+
+import com.cloud.exception.InvalidParameterValueException;
 
 public interface VmDetailConstants {
     String KEYBOARD = "keyboard";
@@ -69,6 +75,69 @@ public interface VmDetailConstants {
     String CPU_NUMBER = "cpuNumber";
     String CPU_SPEED = "cpuSpeed";
     String MEMORY = "memory";
+    List<String> SIZE_DETAILS = List.of(CPU_NUMBER, CPU_SPEED, MEMORY);
+
+    Pattern PLAIN_NAME = Pattern.compile("[!-~]([ -~]*[!-~])?");
+
+    /**
+     * @return whether the detail name is of visible ASCII characters, with spaces only inside. The database takes such names for the same
+     *         one only when they differ in case, as the comparisons here do; others it may take for a name they are not.
+     */
+    static boolean isPlainName(String name) {
+        return name != null && PLAIN_NAME.matcher(name).matches();
+    }
+
+    /**
+     * @return whether a detail of an Instance may be given the name: a {@link #isPlainName(String) plain} one, and not one of
+     *         {@link #SIZE_DETAILS} in another spelling
+     */
+    static boolean isAllowedName(String name) {
+        String sizeDetail = sizeDetail(name);
+        return isPlainName(name) && (sizeDetail == null || sizeDetail.equals(name));
+    }
+
+    /**
+     * Checks the details that a caller gives an Instance, wherever they come in.
+     *
+     * @param details the details by their names, or null for none
+     * @throws InvalidParameterValueException when a name is not an {@link #isAllowedName(String) allowed} one
+     */
+    static void checkNames(Map<String, ?> details) {
+        if (details == null) {
+            return;
+        }
+        for (String name : details.keySet()) {
+            if (!isPlainName(name)) {
+                throw new InvalidParameterValueException(String.format("The name of the detail [%s] must be of visible ASCII characters, with spaces only inside", name));
+            }
+            if (!isAllowedName(name)) {
+                throw new InvalidParameterValueException(String.format("The detail [%s] is to be named %s", name, sizeDetail(name)));
+            }
+        }
+    }
+
+    /**
+     * @return the one of the stored names that the detail name is, regardless of case unless it is there exactly, or the name itself when
+     *         none is
+     */
+    static String storedName(Collection<String> storedNames, String name) {
+        return storedNames.contains(name) ? name : storedNames.stream().filter(name::equalsIgnoreCase).findFirst().orElse(name);
+    }
+
+    /**
+     * The size of an Instance on a custom offering is counted when it starts and again when it stops, so these details change only while it
+     * is stopped.
+     *
+     * @return the detail of {@link #SIZE_DETAILS} that the database takes the name for, which compares names regardless of case, accents and
+     *         trailing spaces, or null when it is none of them
+     */
+    static String sizeDetail(String name) {
+        if (name == null) {
+            return null;
+        }
+        String plain = Normalizer.normalize(name, Normalizer.Form.NFD).replaceAll("[\\p{M}\\p{C}]", "").trim();
+        return SIZE_DETAILS.stream().filter(plain::equalsIgnoreCase).findFirst().orElse(null);
+    }
 
     // Misc details for internal usage (not to be set/changed by user or admin)
     String CPU_OVER_COMMIT_RATIO = "cpuOvercommitRatio";

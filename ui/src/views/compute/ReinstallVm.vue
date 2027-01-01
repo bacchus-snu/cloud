@@ -26,8 +26,20 @@
         <p v-if="expungeOnDestroy" class="reinstall-now">{{ $t('message.reinstall.vm.now') }}</p>
       </template>
     </a-alert>
+    <a-alert
+      v-if="presentRemoved"
+      class="present-image-removed"
+      type="warning"
+      show-icon
+      :message="$t('message.reinstall.vm.image.removed')" />
+    <a-form-item v-else-if="rootRead">
+      <a-radio class="present-image" :checked="keepsPresent" @change="keepPresent">
+        {{ $t('label.reinstall.vm.same.image') }}<span v-if="presentImageName">: {{ presentImageName }}</span>
+      </a-radio>
+    </a-form-item>
     <os-based-image-selection
-      v-if="isModernImageSelection"
+      v-if="isModernImageSelection && rootRead"
+      :key="templateKey"
       :imageTypeSelectionAllowed="false"
       :guestOsCategories="options.guestOsCategories"
       :guestOsCategoriesLoading="loading.guestOsCategories"
@@ -39,7 +51,7 @@
       @change-guest-os-category="onSelectGuestOsCategory"
       @handle-image-search-filter="($event) => fetchAllTemplates($event)"
       @update-image="updateFieldValue" />
-    <a-form-item v-else>
+    <a-form-item v-else-if="rootRead">
       <template-iso-selection
         input-decorator="templateid"
         :items="fittingTemplates"
@@ -131,6 +143,7 @@
       <a-button
         ref="submit"
         type="primary"
+        :disabled="presentRemoved && !templateid"
         @click="handleSubmit"
       >{{ $t('label.ok') }}</a-button>
     </div>
@@ -198,10 +211,19 @@ export default {
       capabilities: {},
       quota: null,
       rootSizeGiB: null,
+      // the present image is the ROOT volume's template (the instance's own templateid may be stale), or for an instance
+      // installed from an ISO, whose root names no template, that ISO
+      rootRead: false,
+      rootTemplateId: null,
+      isoImageId: null,
+      presentImageName: '',
+      presentRemoved: false,
       currentTemplate: null,
       currentOffering: null,
       dataPreFill: {
-        templateid: this.resource.templateid,
+        templateid: null,
+        // no row of the list is chosen for the user: the present image is a choice of its own above it
+        keepsImage: true,
         diskofferingid: this.resource.diskofferingid
       }
     }
@@ -210,13 +232,24 @@ export default {
     this.apiParams = this.$getApiParams('restoreVirtualMachine')
   },
   created () {
-    this.fetchData()
+    this.fetchDiskOfferings({})
     this.fetchLimits()
+    // the image selection is shown once the present image is known, after its lists have been laid out
+    this.fetchRoot().then(() => {
+      this.fetchData()
+      this.rootRead = true
+    })
   },
   computed: {
-    // The templates a new root for the instance's offering can be made from (a GPU offering takes only the template made
-    // for its GPU, any other only templates without GPU drivers), and always the one the instance has, which reinstalls
-    // as it is. Until the offering is known every template is listed; the server refuses a choice that does not fit.
+    presentImageId () {
+      return this.rootTemplateId || this.isoImageId
+    },
+    keepsPresent () {
+      return !this.templateid || this.templateid === this.presentImageId
+    },
+    // The templates a new root for the instance's offering can be made from (a GPU offering takes only a template made
+    // for its GPU, any other offering every template), and always the one the instance has, which reinstalls as it is.
+    // Until the offering is known every template is listed; the server refuses a choice that does not fit.
     fittingTemplates () {
       if (!this.currentOffering) {
         return this.options.templates
@@ -224,7 +257,7 @@ export default {
       const fitting = {}
       for (const [filter, entry] of Object.entries(this.options.templates)) {
         const all = (entry && entry.template) || []
-        const kept = all.filter(t => t.id === this.resource.templateid || imageFitsOffering(t, this.currentOffering, true))
+        const kept = all.filter(t => t.id === this.presentImageId || imageFitsOffering(t, this.currentOffering))
         fitting[filter] = { ...entry, template: kept, count: Math.max((entry.count || 0) - (all.length - kept.length), kept.length) }
       }
       return fitting
@@ -280,27 +313,52 @@ export default {
       loadQuota(this.resource, this.$store.getters.userInfo, this.$store.getters.apis).then(quota => {
         this.quota = quota
       })
-      if ('listVolumes' in this.$store.getters.apis) {
-        getAPI('listVolumes', { virtualmachineid: this.resource.id, type: 'ROOT', listall: true }).then(response => {
-          const root = response?.listvolumesresponse?.volume?.[0]
-          this.rootSizeGiB = root && root.size ? Math.floor(Number(root.size) / (1024 * 1024 * 1024)) : null
-        }).catch(() => {})
-      }
       if (this.resource.serviceofferingid) {
         getAPI('listServiceOfferings', { id: this.resource.serviceofferingid, state: 'all' }).then(response => {
           this.currentOffering = response?.listserviceofferingsresponse?.serviceoffering?.[0] || null
         }).catch(() => {})
       }
-      getAPI('listTemplates', {
-        id: this.resource.templateid,
-        templatefilter: this.isNormalAndDomainUser ? 'executable' : 'all',
-        isready: true
-      }).then(response => {
-        this.currentTemplate = response?.listtemplatesresponse?.template?.[0] || null
+    },
+    fetchRoot () {
+      if (!('listVolumes' in this.$store.getters.apis)) {
+        return Promise.resolve()
+      }
+      return getAPI('listVolumes', { virtualmachineid: this.resource.id, type: 'ROOT', listall: true }).then(response => {
+        const root = response?.listvolumesresponse?.volume?.[0]
+        this.rootSizeGiB = root && root.size ? Math.floor(Number(root.size) / (1024 * 1024 * 1024)) : null
+        this.rootTemplateId = root?.templateid || null
+        const fromIso = root && !root.templateid && this.resource.templateformat === 'ISO'
+        this.isoImageId = fromIso ? this.resource.templateid : null
+        // the answers name the template also when it is hidden from the user or removed
+        const named = fromIso ? this.resource : root
+        this.presentImageName = named?.templatedisplaytext || named?.templatename || ''
+        this.fetchPresentImage()
       }).catch(() => {})
     },
+    // A removed image answers with an empty list and cannot be reinstalled. One hidden from the user is refused with an
+    // error, as a removed one that was hidden is too: the server then says so when asked to reinstall it.
+    fetchPresentImage () {
+      const kind = this.isoImageId ? 'iso' : 'template'
+      const command = kind === 'iso' ? 'listIsos' : 'listTemplates'
+      if (!this.presentImageId || !(command in this.$store.getters.apis)) {
+        return
+      }
+      const filter = this.isNormalAndDomainUser ? 'executable' : 'all'
+      getAPI(command, { id: this.presentImageId, [kind + 'filter']: filter }).then(response => {
+        const answer = response?.[command.toLowerCase() + 'response']
+        this.currentTemplate = answer?.[kind]?.[0] || null
+        this.presentRemoved = !!answer && !this.currentTemplate
+      }).catch(() => {})
+    },
+    keepPresent () {
+      if (this.templateid) {
+        this.templateid = null
+        this.dataPreFill.templateid = null
+        // the list forgets its choice only by being built anew
+        this.templateKey++
+      }
+    },
     fetchData () {
-      this.fetchDiskOfferings({})
       if (this.isModernImageSelection) {
         this.fetchGuestOsCategories()
       } else {
@@ -335,11 +393,17 @@ export default {
       this.error = error
     },
     handleSubmit () {
+      if (this.presentRemoved && !this.templateid) {
+        return
+      }
       const params = {
         virtualmachineid: this.resource.id
       }
-      if (this.templateid) {
-        params.templateid = this.templateid
+      // Without a templateid the server reinstalls the root's template, even one the user may no longer deploy. It finds
+      // the ISO of an instance only while that is attached, so an ISO's ID is sent.
+      const chosen = this.templateid || this.isoImageId
+      if (chosen && chosen !== this.rootTemplateId) {
+        params.templateid = chosen
       }
       if (this.overrideDiskOffering) {
         params.diskofferingid = this.diskOffering.id

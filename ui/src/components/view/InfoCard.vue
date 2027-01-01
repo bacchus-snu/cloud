@@ -678,7 +678,7 @@
                 <span v-if="index + 1 < resource.affinitygroup.length">, </span>
               </span>
             </div>
-            <div class="resource-detail-item" v-if="resource.templateid">
+            <div class="resource-detail-item" v-if="showsTemplate">
               <div class="resource-detail-item__label">{{ resource.templateformat === 'ISO'? $t('label.iso') : $t('label.templatename') }}</div>
               <div class="resource-detail-item__details">
                 <resource-icon v-if="images.template || images.guestoscategory" :image="images.template || images.guestoscategory" size="1x" style="margin-right: 5px"/>
@@ -1170,6 +1170,10 @@ export default {
     eventBus.off('resource-tags-changed', this.onResourceTagsChanged)
   },
   computed: {
+    // a snapshot names its image or shows no row for it
+    showsTemplate () {
+      return !!this.resource.templateid && (!this.resource.intervaltype || !!(this.resource.templatedisplaytext || this.resource.templatename))
+    },
     cpuSpeedShown () {
       return showCpuSpeed(this.$config)
     },

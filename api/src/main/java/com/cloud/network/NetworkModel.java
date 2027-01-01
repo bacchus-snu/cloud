@@ -74,6 +74,7 @@ public interface NetworkModel {
     String CLOUD_DOMAIN_FILE = "cloud-domain";
     String CLOUD_DOMAIN_ID_FILE = "cloud-domain-id";
     String CLOUD_NAME_FILE = "cloud-name";
+    String METRICS_TOKEN_FILE = "metrics-token";
     int CONFIGDATA_DIR = 0;
     int CONFIGDATA_FILE = 1;
     int CONFIGDATA_CONTENT = 2;
@@ -96,6 +97,11 @@ public interface NetworkModel {
 
     static final ConfigKey<Boolean> AdminIsAllowedToDeployAnywhere = new ConfigKey<>("Advanced",Boolean.class, "admin.is.allowed.to.deploy.anywhere", "false",
             "This will determine if the root admin is allowed to deploy in networks in subdomains.", true, ConfigKey.Scope.Global);
+
+    ConfigKey<String> VmMetricsTokenSecret = new ConfigKey<>("Secure", String.class, "vm.metrics.token.secret", "",
+            "Secret from which each Instance's token for pushing its metrics is derived; the token is written as metrics-token among the metadata CloudStack builds for the Instance, "
+                    + "which a config drive carries and a network extension is given; a virtual router and a baremetal PXE server build their own and do not carry it. Empty: no token.",
+            true, ConfigKey.Scope.Global);
 
     /**
      * Lists IP addresses that belong to VirtualNetwork VLANs

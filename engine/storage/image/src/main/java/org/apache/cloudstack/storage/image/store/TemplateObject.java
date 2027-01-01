@@ -142,7 +142,7 @@ public class TemplateObject implements TemplateInfo {
         if (url != null) {
             return url;
         }
-        VMTemplateVO image = imageDao.findById(imageVO.getId());
+        VMTemplateVO image = imageDao.findByIdIncludingRemoved(imageVO.getId());
 
         return image.getUrl();
 
@@ -153,7 +153,7 @@ public class TemplateObject implements TemplateInfo {
         if (dataStore == null) {
             return imageVO.getSize();
         }
-        VMTemplateVO image = imageDao.findById(imageVO.getId());
+        VMTemplateVO image = imageDao.findByIdIncludingRemoved(imageVO.getId());
         return image.getSize();
     }
 

@@ -24,8 +24,29 @@ import org.apache.cloudstack.resourcedetail.ResourceDetailsDao;
 
 import com.cloud.utils.db.GenericDao;
 import com.cloud.vm.VMInstanceDetailVO;
+import com.cloud.vm.VmDetailConstants;
 
+/**
+ * A detail found by a name is the one of exactly that name, or one whose name differs in case only when there is none: never one that only
+ * the database takes for it.
+ */
 public interface VMInstanceDetailsDao extends GenericDao<VMInstanceDetailVO, Long>, ResourceDetailsDao<VMInstanceDetailVO> {
+    /**
+     * The condition under which the row <code>r</code> is the mark of an Instance's restart.
+     */
+    String IS_RESTART_MARK_SQL = "r.name = '" + VmDetailConstants.RESTART_IN_PROGRESS + "' AND LOWER(r.name) = CAST('"
+            + VmDetailConstants.RESTART_IN_PROGRESS + "' AS BINARY)";
+
+    /**
+     * Saves the whole detail set of an Instance that is being created, those that size it included.
+     */
+    void saveDetailsOfNewInstance(List<VMInstanceDetailVO> details);
+
+    /**
+     * Removes the details of the Instance as {@link #removeDetails(long)} does, except those that size it.
+     */
+    void removeDetailsButSize(long vmId);
+
     int removeDetailsWithPrefix(long vmId, String prefix);
 
     /**

@@ -48,10 +48,10 @@ const offering = { id: 'o-cpu', name: 'cpu', iscustomized: false, hosttags: 'cpu
 const customOffering = { ...offering, id: 'o-custom', iscustomized: true, serviceofferingdetails: { mincpunumber: '2', maxcpunumber: '4096', minmemory: '32', maxmemory: '67108864' } }
 
 const snapshots = [
-  { id: 's-1', name: 'ROOT-3-snapshot-0', state: 'BackedUp', volumetype: 'ROOT', zoneid: 'z-1' },
+  { id: 's-1', name: 'ROOT-3-snapshot-0', state: 'BackedUp', volumetype: 'ROOT', templateid: 't-1', zoneid: 'z-1' },
   { id: 's-2', name: 'data-snapshot-0', state: 'BackedUp', volumetype: 'DATADISK', zoneid: 'z-1' },
-  { id: 's-3', name: 'ROOT-3-snapshot-1', state: 'Creating', volumetype: 'ROOT', zoneid: 'z-1' },
-  { id: 's-4', name: 'ROOT-4-snapshot-0', state: 'BackedUp', volumetype: 'ROOT', zoneid: 'z-1' }
+  { id: 's-3', name: 'ROOT-3-snapshot-1', state: 'Creating', volumetype: 'ROOT', templateid: 't-1', zoneid: 'z-1' },
+  { id: 's-4', name: 'ROOT-4-snapshot-0', state: 'BackedUp', volumetype: 'ROOT', templateid: 't-1', zoneid: 'z-1' }
 ]
 const volumes = [
   { id: 'v-root', name: 'ROOT-3', state: 'Ready', type: 'DATADISK', templateid: 't-1', zoneid: 'z-1' },
@@ -171,7 +171,7 @@ describe('deploy wizard: images from snapshots and volumes', () => {
   })
 
   describe('the Snapshot image list', () => {
-    it('lists only the backed-up snapshots of a ROOT disk of the account', async () => {
+    it('lists only the backed-up snapshots of a disk made from a template, of the account', async () => {
       const wrapper = await mountWizard()
       wrapper.vm.changeImageType('snapshotid')
       await flushPromises()
@@ -347,6 +347,163 @@ describe('deploy wizard: images from snapshots and volumes', () => {
       await useFixedRootOffering(wrapper)
       const params = await posted(wrapper)
       expect(params).toMatchObject({ templateid: 't-1', rootdisksize: 30 })
+    })
+  })
+
+  describe('the image and the offerings', () => {
+    const gpu = { id: 'o-gpu', name: 'a6000-1', hosttags: 'a6000', vgpuprofileid: 'p-1', gpucount: 1 }
+    const listed = (...list) => ({ listserviceofferingsresponse: { count: list.length, serviceoffering: list } })
+    const image = (id, tags) => ({ id, displaytext: id, size: 5 * 1024 * 1024 * 1024, hypervisor: 'KVM', details: {}, tags })
+    const nvidia = image('t-nvidia', [{ key: 'gpu', value: 'a100-40g,a6000' }, { key: 'nvidia', value: '620.70.10' }])
+    const undated = image('t-nvidia-580', [{ key: 'gpu', value: 'gtx1080' }])
+    const plain = image('t-plain', [])
+    const useTemplate = async (wrapper, template) => {
+      wrapper.vm.options.templates = { executable: { count: 1, template: [template] } }
+      wrapper.vm.updateFieldValue('templateid', template.id)
+      await flushPromises()
+    }
+    const useVolume = async (wrapper, id) => {
+      wrapper.vm.options.volumes = { executable: { count: 1, volume: volumes.filter(volume => volume.id === id) } }
+      wrapper.vm.updateFieldValue('volumeid', id)
+      await flushPromises()
+    }
+    // the server lists a GPU offering only for an image made for GPUs
+    const listByImage = () => {
+      const others = getAPI.getMockImplementation()
+      getAPI.mockImplementation((command, params) => {
+        if (command !== 'listServiceOfferings') {
+          return others(command, params)
+        }
+        const madeForGpus = ['s-1', 'v-root'].includes(params.snapshotid || params.volumeid)
+        if (params.gpuenabled) {
+          return Promise.resolve(madeForGpus ? listed(gpu) : { listserviceofferingsresponse: {} })
+        }
+        return Promise.resolve(madeForGpus && !params.keyword ? listed(offering, gpu) : listed(offering))
+      })
+    }
+    const offeringCall = () => calls('listServiceOfferings').filter(params => !params.gpuenabled).pop()
+    const gpuCalls = () => calls('listServiceOfferings').filter(params => params.gpuenabled)
+
+    it('are listed for the template, volume or snapshot chosen, and name no other image', async () => {
+      const wrapper = await mountWizard()
+      await useSnapshot(wrapper)
+      expect(offeringCall()).toMatchObject({ snapshotid: 's-1' })
+      expect(offeringCall().volumeid).toBeUndefined()
+      expect(offeringCall().templateid).toBeUndefined()
+
+      await useVolume(wrapper, 'v-root')
+      expect(offeringCall()).toMatchObject({ volumeid: 'v-root' })
+      expect(offeringCall().snapshotid).toBeUndefined()
+      expect(offeringCall().templateid).toBeUndefined()
+
+      await useTemplate(wrapper, plain)
+      expect(offeringCall()).toMatchObject({ templateid: 't-plain' })
+      expect(offeringCall().volumeid).toBeUndefined()
+      expect(offeringCall().snapshotid).toBeUndefined()
+    })
+
+    it('say nothing about a later change while no image filters them', async () => {
+      const wrapper = await mountWizard()
+      const guidance = en['message.compute.offering.image.choice']
+      expect(wrapper.text()).not.toContain(guidance)
+      wrapper.vm.updateFieldValue('isoid', 'i-1')
+      await flushPromises()
+      expect(wrapper.text()).not.toContain(guidance)
+      wrapper.vm.changeImageType('volumeid')
+      await flushPromises()
+      expect(wrapper.text()).not.toContain(guidance)
+    })
+
+    it('say for every image source that they bound a later change', async () => {
+      const wrapper = await mountWizard()
+      const guidance = en['message.compute.offering.image.choice']
+      expect(guidance).toBeTruthy()
+      await useTemplate(wrapper, plain)
+      expect(wrapper.text()).toContain(guidance)
+      await useVolume(wrapper, 'v-root')
+      expect(wrapper.text()).toContain(guidance)
+      await useSnapshot(wrapper)
+      expect(wrapper.text()).toContain(guidance)
+    })
+
+    it('come with the metrics notice for a template made for GPUs only', async () => {
+      const wrapper = await mountWizard()
+      const notice = en['message.compute.offering.image.metrics']
+      expect(notice).toBeTruthy()
+      await useTemplate(wrapper, nvidia)
+      expect(wrapper.text()).toContain(notice)
+      await useTemplate(wrapper, plain)
+      expect(wrapper.text()).not.toContain(notice)
+    })
+
+    it('come with the metrics notice for a volume or snapshot the server lists a GPU offering for', async () => {
+      listByImage()
+      const wrapper = await mountWizard()
+      const notice = en['message.compute.offering.image.metrics']
+      await useSnapshot(wrapper, 's-1')
+      expect(wrapper.text()).toContain(notice)
+      await useSnapshot(wrapper, 's-4')
+      expect(wrapper.text()).not.toContain(notice)
+      await useVolume(wrapper, 'v-root')
+      expect(wrapper.text()).toContain(notice)
+      await useVolume(wrapper, 'v-other')
+      expect(wrapper.text()).not.toContain(notice)
+    })
+
+    it('decide the notice by a request of the image alone, whatever is searched or paged', async () => {
+      listByImage()
+      const wrapper = await mountWizard()
+      const notice = en['message.compute.offering.image.metrics']
+      await useSnapshot(wrapper, 's-4')
+      wrapper.vm.handleSearchFilter('serviceOfferings', { page: 2, pageSize: 20, keyword: 'cpu' })
+      await flushPromises()
+      const asked = gpuCalls().length
+      await useSnapshot(wrapper, 's-1')
+      expect(wrapper.text()).toContain(notice)
+      expect(gpuCalls()).toHaveLength(asked + 1)
+      const request = gpuCalls().pop()
+      expect(request).toMatchObject({ snapshotid: 's-1', zoneid: 'z-1', gpuenabled: true, page: 1, pagesize: 1 })
+      for (const absent of ['keyword', 'pageSize', 'volumeid', 'templateid', 'cpunumber', 'memory']) {
+        expect(request[absent]).toBeUndefined()
+      }
+      wrapper.vm.handleSearchFilter('serviceOfferings', { keyword: 'gtx' })
+      await flushPromises()
+      expect(wrapper.text()).toContain(notice)
+      expect(gpuCalls()).toHaveLength(asked + 1)
+    })
+
+    it('keep the chosen template when the list of templates no longer holds it', async () => {
+      const wrapper = await mountWizard()
+      const notice = en['message.compute.offering.image.metrics']
+      await useTemplate(wrapper, nvidia)
+      wrapper.vm.options.templates = { executable: { count: 1, template: [plain] } }
+      wrapper.vm.form.keyboard = 'us'
+      await flushPromises()
+      expect(wrapper.vm.template.id).toBe('t-nvidia')
+      expect(wrapper.text()).toContain(notice)
+      await useTemplate(wrapper, plain)
+      expect(wrapper.vm.template.id).toBe('t-plain')
+      expect(wrapper.text()).not.toContain(notice)
+    })
+
+    it('has under each template name its driver and GPU types, or that it has no GPU driver', async () => {
+      const others = getAPI.getMockImplementation()
+      getAPI.mockImplementation((command, params) => {
+        if (command === 'listTemplates') {
+          return Promise.resolve({ listtemplatesresponse: { count: 3, template: [nvidia, undated, plain] } })
+        }
+        return command === 'listOsCategories'
+          ? Promise.resolve({ listoscategoriesresponse: { count: 1, oscategory: [{ id: 'c-1', name: 'Ubuntu' }] } })
+          : others(command, params)
+      })
+      const wrapper = await mountWizard({ real: ['OsBasedImageSelection'] })
+      await flushPromises()
+      const rows = wrapper.findAll('.radio-group')
+      expect(rows.map(row => row.find('.image-gpu-line').text())).toEqual([
+        'NVIDIA 620.70.10 · a100-40g, a6000',
+        'NVIDIA · gtx1080',
+        en['message.image.gpu.none']
+      ])
     })
   })
 })

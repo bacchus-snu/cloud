@@ -23,6 +23,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.framework.config.ConfigKey;
@@ -215,6 +216,15 @@ public interface VirtualMachineManager extends Manager {
      * @return
      */
     boolean upgradeVmDb(long vmId, ServiceOffering newServiceOffering, ServiceOffering currentServiceOffering);
+
+    /**
+     * @return whether both are the same compute offering with the same vCPUs, CPU speed and memory; of a custom offering, an Instance's
+     *         details decide these
+     */
+    static boolean isSameComputeOffering(ServiceOffering one, ServiceOffering other) {
+        return one.getId() == other.getId() && Objects.equals(one.getCpu(), other.getCpu()) && Objects.equals(one.getSpeed(), other.getSpeed())
+                && Objects.equals(one.getRamSize(), other.getRamSize());
+    }
 
     /**
      * @param vm

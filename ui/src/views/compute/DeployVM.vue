@@ -226,7 +226,8 @@
                       </a-select>
                       <span v-if="selectedTemplateConfiguration && selectedTemplateConfiguration.description">{{ selectedTemplateConfiguration.description }}</span>
                     </a-form-item>
-                    <p v-if="imageType === 'templateid'">{{ $t('message.compute.offering.gpu.image') }}</p>
+                    <p v-if="isImageChosen">{{ $t('message.compute.offering.image.choice') }}</p>
+                    <p v-if="isGpuImageChosen">{{ $t('message.compute.offering.image.metrics') }}</p>
                     <compute-offering-selection
                       :compute-items="options.serviceOfferings"
                       :selected-template="template ? template : {}"
@@ -939,6 +940,7 @@ import { accessNotice, instanceNameParams, instanceNameRule } from '@/utils/inst
 import { checkPlacement, fetchCapabilities, isMoveRequired, placementAction, snapshotPlacementRequest, vcpuMinimum, vcpuStep } from '@/utils/placement'
 import { deployableSnapshots, deployableVolumes } from '@/utils/deployImages'
 import { gpuRemaining, limitTagsOf, loadQuota, remainingLimit, remainingStorage } from '@/utils/limits'
+import { imageGpuTypes } from '@/utils/gpuType'
 
 export default {
   name: 'Wizard',
@@ -1066,6 +1068,7 @@ export default {
       },
       instanceConfig: {},
       template: {},
+      gpuOfferingsImage: null,
       defaultBootType: '',
       defaultBootMode: '',
       templateConfigurations: [],
@@ -1316,6 +1319,39 @@ export default {
     },
     affinityGroupIds () {
       return _.map(this.affinityGroups, 'id')
+    },
+    // the offerings are filtered by a template, volume or snapshot, never by an ISO
+    isImageChosen () {
+      return ['templateid', 'volumeid', 'snapshotid'].includes(this.imageType) && !!this.form[this.imageType]
+    },
+    // a template shows it by its tag; for a volume or snapshot, by a GPU offering in the server's list for it
+    isGpuImageChosen () {
+      const chosen = this.form[this.imageType]
+      if (!chosen) {
+        return false
+      }
+      if (this.imageType === 'templateid') {
+        return this.template?.id === chosen && imageGpuTypes(this.template).length > 0
+      }
+      return this.gpuOfferingsImage === chosen
+    },
+    // asks for the GPU offerings of the chosen volume or snapshot alone, whatever the list of offerings is filtered by
+    gpuImageRequest () {
+      if (!['volumeid', 'snapshotid'].includes(this.imageType) || !this.form[this.imageType]) {
+        return ''
+      }
+      return JSON.stringify({
+        zoneid: _.get(this.zone, 'id'),
+        projectid: this.owner.projectid,
+        domainid: this.owner.domainid,
+        account: this.owner.account,
+        issystem: false,
+        listall: true,
+        [this.imageType]: this.form[this.imageType],
+        gpuenabled: true,
+        page: 1,
+        pagesize: 1
+      })
     },
     params () {
       const listAll = isAdmin()
@@ -1657,6 +1693,18 @@ export default {
     }
   },
   watch: {
+    gpuImageRequest (request) {
+      this.gpuOfferingsImage = null
+      if (!request || !('listServiceOfferings' in this.$store.getters.apis)) {
+        return
+      }
+      const params = JSON.parse(request)
+      getAPI('listServiceOfferings', params).then(response => {
+        if (request === this.gpuImageRequest && response?.listserviceofferingsresponse?.serviceoffering?.length > 0) {
+          this.gpuOfferingsImage = params.volumeid || params.snapshotid
+        }
+      }).catch(() => {})
+    },
     '$route' (to, from) {
       if (to.name === 'deployVirtualMachine') {
         this.resetData()
@@ -1669,6 +1717,7 @@ export default {
         Object.keys(instanceConfig).forEach(field => {
           this.vm[field] = this.instanceConfig[field]
         })
+        const chosen = this.template
         this.template = null
         for (const key in this.options.templates) {
           var template = _.find(_.get(this.options.templates[key], 'template', []), (option) => option.id === instanceConfig.templateid)
@@ -1676,6 +1725,10 @@ export default {
             this.template = template
             break
           }
+        }
+        // the list being browsed need not hold the template chosen before it
+        if (!this.template && instanceConfig.templateid && chosen?.id === instanceConfig.templateid) {
+          this.template = chosen
         }
 
         this.iso = null
@@ -2223,11 +2276,11 @@ export default {
     updateFieldValueForVolume (value) {
       this.imageType = 'volumeid'
       this.resetTemplateAssociatedResources()
-      this.resetFromTemplateConfiguration()
       this.form.templateid = null
       this.form.isoid = null
       this.form.volumeid = value
       this.form.snapshotid = null
+      this.resetFromTemplateConfiguration()
       let volume = null
       for (const entry of Object.values(this.options.volumes)) {
         volume = entry?.volume.find(option => option.id === value)
@@ -2244,11 +2297,11 @@ export default {
     updateFieldValueForSnapshot (value) {
       this.imageType = 'snapshotid'
       this.resetTemplateAssociatedResources()
-      this.resetFromTemplateConfiguration()
       this.form.templateid = null
       this.form.isoid = null
       this.form.volumeid = null
       this.form.snapshotid = value
+      this.resetFromTemplateConfiguration()
       let snapshot = null
       for (const entry of Object.values(this.options.snapshots)) {
         snapshot = entry?.snapshot.find(option => option.id === value)
@@ -2858,7 +2911,9 @@ export default {
         // answer, every offering, may come last.
         let isLatest = () => true
         if (name === 'serviceOfferings') {
-          options.templateid = (this.imageType === 'templateid' && this.form.templateid) || undefined
+          for (const source of ['templateid', 'volumeid', 'snapshotid']) {
+            options[source] = (this.imageType === source && this.form[source]) || undefined
+          }
           const request = this.serviceOfferingsRequest = (this.serviceOfferingsRequest || 0) + 1
           isLatest = () => request === this.serviceOfferingsRequest
         }
@@ -3462,8 +3517,8 @@ export default {
         delete options[value]
       }
     },
-    // The offerings are listed again for the image: a template's id makes the server list only the offerings a new disk
-    // of it runs with (a template made for GPUs only the offerings of its GPU types, any other only those without a GPU).
+    // The offerings are listed again for the image: the id of a template, volume or snapshot makes the server list only
+    // the offerings it runs with (those without a GPU, and for a template made for GPUs also those of its GPU types).
     resetFromTemplateConfiguration (templateId) {
       this.deleteFrom(this.instanceConfig, ['disksize', 'rootdisksize'])
       this.deleteFrom(this.params.serviceOfferings.options, ['templateid', 'cpuspeed', 'cpunumber', 'memory'])
@@ -3564,7 +3619,7 @@ export default {
         this.templateProperties = this.fetchTemplateProperties(this.template)
         this.selectedTemplateConfiguration = {}
         setTimeout(() => {
-          if (this.templateConfigurationExists || this.template.templatetag) {
+          if (this.templateConfigurationExists || this.template?.templatetag) {
             this.selectedTemplateConfiguration = this.templateConfigurationExists ? this.templateConfigurations[0] : {}
             this.handleTemplateConfiguration()
             if (this.selectedTemplateConfiguration) {

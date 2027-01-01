@@ -55,7 +55,7 @@ const answer = (command, params = {}) => {
     case 'listVolumes':
       return state.rootGiB === undefined
         ? { listvolumesresponse: {} }
-        : { listvolumesresponse: { count: 1, volume: [{ id: 'vol-root', type: 'ROOT', virtualmachineid: params.virtualmachineid, size: state.rootGiB * GiB }] } }
+        : { listvolumesresponse: { count: 1, volume: [{ id: 'vol-root', type: 'ROOT', virtualmachineid: params.virtualmachineid, size: state.rootGiB * GiB, templateid: state.rootTemplate === undefined ? 't-current' : state.rootTemplate, templatedisplaytext: state.rootTemplateText }] } }
     case 'listOsCategories':
       return { listoscategoriesresponse: { oscategory: [{ id: 'c-1', name: 'Linux' }] } }
     default:
@@ -63,7 +63,7 @@ const answer = (command, params = {}) => {
   }
 }
 
-const open = async (without = [], { features = {}, locale = 'en', resource = vm } = {}) => {
+const open = async (without = [], { features = {}, locale = 'en', resource = vm, real = [], config = {} } = {}) => {
   const apis = Object.fromEntries(minimalUser.apis.filter(name => !without.includes(name)).map(name => [name, {
     params: name === 'restoreVirtualMachine' ? ['diskofferingid', 'rootdisksize', 'expunge'].map(param => ({ name: param, description: param })) : []
   }]))
@@ -75,8 +75,9 @@ const open = async (without = [], { features = {}, locale = 'en', resource = vm 
     i18n: common.createMockI18n(locale, { en, ko_KR: ko }),
     props: { resource },
     provide: { parentFetchData: jest.fn() },
-    mocks: { $config: {}, $pollJob, $notifyError: jest.fn() },
-    stubs: { OsBasedImageSelection: true, TemplateIsoSelection: true, DiskOfferingSelection: true, DiskSizeSelection: true }
+    mocks: { $config: config, $pollJob, $notifyError: jest.fn() },
+    stubs: Object.fromEntries(['OsBasedImageSelection', 'TemplateIsoSelection', 'DiskOfferingSelection', 'DiskSizeSelection']
+      .filter(name => !real.includes(name)).map(name => [name, true]))
   })
   await flushPromises()
   await flushPromises()
@@ -302,5 +303,194 @@ describe('ReinstallVm when the cloud deletes a volume at once', () => {
     expect(ko['message.reinstall.vm.now']).toBeTruthy()
     expect(ko['message.reinstall.vm.now']).not.toBe(en['message.reinstall.vm.now'])
     expect(warning(wrapper)).toContain(ko['message.reinstall.vm.now'])
+  })
+})
+
+describe('ReinstallVm lists the templates the offering runs', () => {
+  const tagged = (id, types) => ({ id, size: 5 * GiB, tags: types ? [{ key: 'gpu', value: types }] : [] })
+  const templates = [tagged('t-plain'), tagged('t-a6000', 'a6000'), tagged('t-gtx', 'gtx1080')]
+
+  const listedFor = async (offering) => {
+    getAPI.mockImplementation((command, params) => Promise.resolve(command === 'listServiceOfferings'
+      ? { listserviceofferingsresponse: { count: 1, serviceoffering: [offering] } }
+      : answer(command, params)))
+    const wrapper = await open([], { resource: { ...vm, serviceofferingid: offering.id } })
+    wrapper.vm.options.templates = { executable: { count: 3, template: templates } }
+    await flushPromises()
+    return wrapper.vm.fittingTemplates.executable.template.map(template => template.id)
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    state = { capabilities: {}, remaining: 77, currentGiB: 5, rootGiB: 50 }
+  })
+
+  it('every one for an offering without a GPU', async () => {
+    expect(await listedFor({ id: 'o-cpu', hosttags: 'cpu' })).toEqual(['t-plain', 't-a6000', 't-gtx'])
+  })
+
+  it('only those made for its GPU type for an offering with a GPU', async () => {
+    expect(await listedFor({ id: 'o-gpu', hosttags: 'a6000', vgpuprofileid: 'p-1' })).toEqual(['t-a6000'])
+  })
+})
+
+describe('ReinstallVm takes the template of the root volume for the present image', () => {
+  const tagged = (id, types) => ({ id, displaytext: id, size: 5 * GiB, tags: types ? [{ key: 'gpu', value: types }] : [] })
+  const templates = [tagged('t-first'), tagged('t-plain'), tagged('t-nvidia', 'a6000')]
+  const gpuOffering = { id: 'o-gpu', hosttags: 'a6000', vgpuprofileid: 'p-1' }
+  const cpuOffering = { id: 'o-cpu', hosttags: 'cpu' }
+
+  const legacy = { real: ['TemplateIsoSelection'], config: { imageSelectionInterface: 'legacy' } }
+
+  const show = async (offering, { without = [], real = ['OsBasedImageSelection'], config = {}, resource = {}, volumes, lookup } = {}) => {
+    getAPI.mockImplementation((command, params) => {
+      if (command === 'listServiceOfferings') {
+        return Promise.resolve({ listserviceofferingsresponse: { count: 1, serviceoffering: [offering] } })
+      }
+      if (command === 'listTemplates' && !params.id) {
+        return Promise.resolve({ listtemplatesresponse: { count: templates.length, template: templates } })
+      }
+      if (command === 'listTemplates') {
+        return lookup ? lookup() : Promise.resolve({ listtemplatesresponse: { count: 1, template: templates.filter(t => t.id === params.id) } })
+      }
+      if (command === 'listVolumes' && volumes) {
+        return volumes()
+      }
+      return Promise.resolve(answer(command, params))
+    })
+    const wrapper = await open(without, { resource: { ...vm, templateid: 't-plain', serviceofferingid: offering.id, ...resource }, real, config })
+    await flushPromises()
+    return wrapper
+  }
+
+  const presentChoice = (wrapper) => wrapper.find('.present-image')
+  const keepChosen = (wrapper) => presentChoice(wrapper).classes().includes('ant-radio-wrapper-checked')
+  const okButton = (wrapper) => wrapper.findAll('button').find(button => button.text() === en['label.ok'])
+  const listed = (wrapper) => wrapper.findAll('.ant-list .ant-radio-wrapper')
+  const checkedInList = (wrapper) => wrapper.findAll('.ant-list .ant-radio-wrapper-checked')
+
+  const submit = async (wrapper) => {
+    wrapper.vm.handleSubmit()
+    await flushPromises()
+    return postAPI.mock.calls[postAPI.mock.calls.length - 1][1]
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    state = { capabilities: {}, remaining: 77, currentGiB: 5, rootGiB: 50, rootTemplate: 't-nvidia', rootTemplateText: 'Ubuntu NVIDIA' }
+    postAPI.mockImplementation(() => Promise.resolve({ restorevmresponse: { jobid: 'job-1' } }))
+  })
+
+  it('so a GPU instance with a replaced root has the root\'s image as the present one, and the instance\'s is not offered', async () => {
+    const wrapper = await show(gpuOffering)
+    expect(presentChoice(wrapper).text()).toContain('Ubuntu NVIDIA')
+    expect(wrapper.vm.fittingTemplates.executable.template.map(t => t.id)).toEqual(['t-nvidia'])
+    expect(getAPI).toHaveBeenCalledWith('listTemplates', expect.objectContaining({ id: 't-nvidia' }))
+  })
+
+  it('and sends no template while the chosen one is the present one, in either image selection', async () => {
+    for (const options of [{}, legacy]) {
+      const wrapper = await show(cpuOffering, options)
+      expect(await submit(wrapper)).not.toHaveProperty('templateid')
+    }
+  })
+
+  it('and sends the template chosen instead of the present one', async () => {
+    const wrapper = await show(cpuOffering)
+    wrapper.vm.updateFieldValue('templateid', 't-plain')
+    expect((await submit(wrapper)).templateid).toBe('t-plain')
+  })
+
+  it('and chooses nothing when a root without a template is not of an ISO install', async () => {
+    state.rootTemplate = null
+    for (const options of [{}, legacy]) {
+      const wrapper = await show(cpuOffering, { ...options, resource: { templateformat: 'QCOW2' } })
+      expect(wrapper.findAllComponents({ name: options.real ? 'TemplateIsoSelection' : 'OsBasedImageSelection' })).toHaveLength(1)
+      expect(await submit(wrapper)).not.toHaveProperty('templateid')
+    }
+  })
+
+  it('but sends the ISO of an instance installed from one, which the server cannot tell from the root', async () => {
+    state.rootTemplate = null
+    for (const options of [{}, legacy]) {
+      const wrapper = await show(cpuOffering, { ...options, resource: { templateid: 't-iso', templateformat: 'ISO' } })
+      expect((await submit(wrapper)).templateid).toBe('t-iso')
+    }
+  })
+
+  it('and chooses nothing when the root volume cannot be read', async () => {
+    const resource = { templateformat: 'ISO' }
+    for (const options of [{ without: ['listVolumes'] }, { volumes: () => Promise.reject(new Error('down')) }]) {
+      for (const selection of [{}, legacy]) {
+        const wrapper = await show(cpuOffering, { ...options, ...selection, resource })
+        expect(await submit(wrapper)).not.toHaveProperty('templateid')
+      }
+    }
+  })
+
+  it('names the present image, chosen from the start, and leaves the list unchosen', async () => {
+    for (const options of [{}, legacy]) {
+      const wrapper = await show(cpuOffering, options)
+      expect(presentChoice(wrapper).text()).toBe(en['label.reinstall.vm.same.image'] + ': Ubuntu NVIDIA')
+      expect(keepChosen(wrapper)).toBe(true)
+      expect(checkedInList(wrapper)).toHaveLength(0)
+      expect(wrapper.find('.present-image-removed').exists()).toBe(false)
+    }
+  })
+
+  it('names the present image also when it is hidden from the user, and sends nothing for it', async () => {
+    state.rootTemplate = 't-old'
+    const wrapper = await show(cpuOffering, { lookup: () => Promise.reject(Object.assign(new Error('denied'), { response: { status: 531 } })) })
+    expect(listed(wrapper).map(row => row.text()).join()).not.toContain('Ubuntu NVIDIA')
+    expect(presentChoice(wrapper).text()).toContain('Ubuntu NVIDIA')
+    expect(keepChosen(wrapper)).toBe(true)
+    expect(wrapper.find('.present-image-removed').exists()).toBe(false)
+    expect(await submit(wrapper)).not.toHaveProperty('templateid')
+  })
+
+  it('says that a removed image is gone, and sends nothing until a template is chosen', async () => {
+    state.rootTemplate = 't-gone'
+    const wrapper = await show(cpuOffering, { lookup: () => Promise.resolve({ listtemplatesresponse: {} }) })
+    expect(wrapper.find('.present-image-removed').text()).toContain(en['message.reinstall.vm.image.removed'])
+    expect(presentChoice(wrapper).exists()).toBe(false)
+    expect(okButton(wrapper).attributes('disabled')).toBeDefined()
+    wrapper.vm.handleSubmit()
+    await flushPromises()
+    expect(postAPI).not.toHaveBeenCalled()
+
+    await listed(wrapper)[1].find('input').setValue()
+    await flushPromises()
+    expect(okButton(wrapper).attributes('disabled')).toBeUndefined()
+    expect((await submit(wrapper)).templateid).toBe('t-plain')
+  })
+
+  it('goes to another template and back to the present image', async () => {
+    for (const options of [{}, legacy]) {
+      jest.clearAllMocks()
+      const wrapper = await show(cpuOffering, options)
+      wrapper.vm.updateFieldValue('templateid', 't-plain')
+      await flushPromises()
+      expect(keepChosen(wrapper)).toBe(false)
+      expect((await submit(wrapper)).templateid).toBe('t-plain')
+
+      await presentChoice(wrapper).find('input').setValue()
+      await flushPromises()
+      expect(keepChosen(wrapper)).toBe(true)
+      expect(checkedInList(wrapper)).toHaveLength(0)
+      expect(await submit(wrapper)).not.toHaveProperty('templateid')
+    }
+  })
+
+  it('names the ISO of an instance installed from one as its present image', async () => {
+    state.rootTemplate = null
+    const wrapper = await show(cpuOffering, { resource: { templateid: 't-iso', templateformat: 'ISO', templatedisplaytext: 'Debian ISO' } })
+    expect(presentChoice(wrapper).text()).toContain('Debian ISO')
+    expect((await submit(wrapper)).templateid).toBe('t-iso')
+  })
+
+  it('is worded in Korean too', () => {
+    for (const key of ['label.reinstall.vm.same.image', 'message.reinstall.vm.image.removed']) {
+      expect(ko[key]).toMatch(/[가-힣]/)
+    }
   })
 })

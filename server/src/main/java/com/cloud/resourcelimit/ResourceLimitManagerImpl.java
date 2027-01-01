@@ -731,7 +731,7 @@ public class ResourceLimitManagerImpl extends ManagerBase implements ResourceLim
                 if (limit == Resource.RESOURCE_UNLIMITED) {
                     continue;
                 }
-                long count = getResourceCount(owner, type, tag);
+                long count = recalculateAccountResourceCount(owner.getId(), type, tag);
                 if (count > limit) {
                     throw new ResourceAllocationException(String.format("quota expired or insufficient: the %s count%s of account %s is %d, above its limit of %d",
                             type.getName(), tag == null ? "" : " for tag " + tag, owner.getAccountName(), count, limit), type);
@@ -1404,7 +1404,8 @@ public class ResourceLimitManagerImpl extends ManagerBase implements ResourceLim
     }
 
     @DB
-    protected long recalculateAccountResourceCount(final long accountId, final ResourceType type, String tag) {
+    @Override
+    public long recalculateAccountResourceCount(final long accountId, final ResourceType type, String tag) {
         cleanupStaleResourceReservations(accountId, type, tag);
         final Long newCount;
         if (type == Resource.ResourceType.user_vm) {
@@ -1505,7 +1506,10 @@ public class ResourceLimitManagerImpl extends ManagerBase implements ResourceLim
         List<ReservationVO> reservations = reservationDao.getReservationsForAccount(accountId, type, tag);
         long reserved = 0;
         for (ReservationVO reservation : reservations) {
-            if (vmIds.contains(reservation.getResourceId()) ? reservation.getReservedAmount() > 0 : reservation.getReservedAmount() < 0) {
+            // a negative one that names an Instance no longer counted is of its destroy, which has the counts yet to decrement; one that names
+            // none is what a change in progress replaces, which the Instance is still counted with
+            if (vmIds.contains(reservation.getResourceId()) ? reservation.getReservedAmount() > 0
+                    : reservation.getResourceId() != null && reservation.getReservedAmount() < 0) {
                 reserved += reservation.getReservedAmount();
             }
         }

@@ -27,7 +27,7 @@ import com.cloud.utils.db.SearchBuilder;
 import com.cloud.utils.db.SearchCriteria;
 import com.cloud.utils.db.TransactionLegacy;
 import com.cloud.utils.exception.CloudRuntimeException;
-import com.cloud.vm.VmDetailConstants;
+import com.cloud.vm.dao.VMInstanceDetailsDao;
 import org.apache.cloudstack.gpu.GpuDevice;
 import org.apache.commons.collections.CollectionUtils;
 import org.springframework.stereotype.Component;
@@ -66,8 +66,8 @@ public class GpuDeviceDaoImpl extends GenericDaoBase<GpuDeviceVO, Long> implemen
             + "SET d.state = IF(d.state = '" + GpuDevice.State.Error.name() + "', '" + GpuDevice.State.Error.name() + "', '" + GpuDevice.State.Free.name()
             + "'), d.vm_id = NULL WHERE d.id = ? AND d.vm_id = ? AND (v.removed IS NOT NULL OR (v.state IN ("
             + STATES_WITHOUT_GPUS.stream().map(state -> "'" + state.name() + "'").sorted().collect(Collectors.joining(", "))
-            + ") AND NOT EXISTS (SELECT 1 FROM `cloud`.`vm_instance_details` r WHERE r.vm_id = v.id AND r.name = '"
-            + VmDetailConstants.RESTART_IN_PROGRESS + "')))";
+            + ") AND NOT EXISTS (SELECT 1 FROM `cloud`.`vm_instance_details` r WHERE r.vm_id = v.id AND "
+            + VMInstanceDetailsDao.IS_RESTART_MARK_SQL + ")))";
     private final SearchBuilder<GpuDeviceVO> allFieldSearch;
     private SearchBuilder<GpuDeviceVO> devicesForAllocationSearch;
     @Inject

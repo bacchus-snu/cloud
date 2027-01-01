@@ -415,6 +415,7 @@ import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.GuestOSCategoryDao;
 import com.cloud.storage.dao.GuestOSDao;
+import com.cloud.storage.dao.VMTemplateDao;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.storage.snapshot.SnapshotPolicy;
 import com.cloud.storage.snapshot.SnapshotSchedule;
@@ -483,6 +484,8 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
     SnapshotDataFactory snapshotfactory;
     @Inject
     private VolumeDao _volumeDao;
+    @Inject
+    private VMTemplateDao _templateDao;
     @Inject
     private DataStoreManager _dataStoreMgr;
     @Inject
@@ -749,6 +752,12 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
             snapshotResponse.setVolumeType(volume.getVolumeType().name());
             snapshotResponse.setVolumeState(volume.getState().name());
             snapshotResponse.setVirtualSize(volume.getSize());
+            VMTemplateVO template = volume.getTemplateId() == null ? null : _templateDao.findByIdIncludingRemoved(volume.getTemplateId());
+            if (template != null) {
+                snapshotResponse.setTemplateId(template.getUuid());
+                snapshotResponse.setTemplateName(template.getName());
+                snapshotResponse.setTemplateDisplayText(template.getDisplayText());
+            }
             DataCenter zone = ApiDBUtils.findZoneById(volume.getDataCenterId());
             if (zone != null) {
                 snapshotResponse.setZoneId(zone.getUuid());

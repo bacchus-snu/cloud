@@ -120,6 +120,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -645,5 +646,43 @@ public class VirtualRouterElementTest {
 
         verify(networkTopology).removeDhcpEntry(network, nic, profile, reachable);
         verify(routerMgr, Mockito.never()).keepDhcpEntryPending(any(), any(), any(), any());
+    }
+
+    @Test
+    public void aPasswordSavedForTheRouterKeepsASizeChangedMeanwhile() throws Exception {
+        com.cloud.vm.InstanceDetailTable table = new com.cloud.vm.InstanceDetailTable();
+        table.put(1L, "cpuNumber", "4", true);
+        table.put(1L, "memory", "4096", true);
+        com.cloud.vm.UserVmVO vm = Mockito.mock(com.cloud.vm.UserVmVO.class, Mockito.CALLS_REAL_METHODS);
+        Mockito.doReturn(1L).when(vm).getId();
+        when(_userVmDao.findById(1L)).thenReturn(vm);
+        Mockito.doAnswer(i -> {
+            table.userVmDao.loadDetails(vm);
+            table.detailsDao.addDetail(1L, "cpuNumber", "8", true);
+            return null;
+        }).when(_userVmDao).loadDetails(vm);
+        Mockito.doAnswer(i -> {
+            table.userVmDao.saveDetails(vm, i.getArgument(1));
+            return null;
+        }).when(_userVmDao).saveDetails(any(com.cloud.vm.UserVmVO.class), anyList());
+        VirtualRouterElement element = Mockito.spy(virtualRouterElement);
+        Mockito.doReturn(true).when(element).canHandle(any(Network.class), any());
+        DomainRouterVO stopped = Mockito.mock(DomainRouterVO.class);
+        when(stopped.getState()).thenReturn(com.cloud.vm.VirtualMachine.State.Stopped);
+        when(_routerDao.listByNetworkAndRole(anyLong(), any())).thenReturn(java.util.List.of(stopped));
+        when(testVMProfile.getId()).thenReturn(1L);
+        when(testVMProfile.getParameter(VirtualMachineProfile.Param.VmPassword)).thenReturn("secret");
+        ReflectionTestUtils.setField(element, "networkTopologyContext", networkTopologyContext);
+
+        try (org.mockito.MockedStatic<com.cloud.utils.db.TransactionLegacy> txn = Mockito.mockStatic(com.cloud.utils.db.TransactionLegacy.class);
+             org.mockito.MockedStatic<com.cloud.utils.crypt.DBEncryptionUtil> encryption = Mockito.mockStatic(com.cloud.utils.crypt.DBEncryptionUtil.class)) {
+            txn.when(com.cloud.utils.db.TransactionLegacy::currentTxn).thenReturn(Mockito.mock(com.cloud.utils.db.TransactionLegacy.class));
+            encryption.when(() -> com.cloud.utils.crypt.DBEncryptionUtil.encrypt("secret")).thenReturn("encrypted");
+            assertTrue(element.savePassword(Mockito.mock(Network.class), null, testVMProfile));
+        }
+
+        assertEquals("encrypted", table.get(1L, com.cloud.vm.VmDetailConstants.PASSWORD));
+        assertEquals("8", table.get(1L, "cpuNumber"));
+        assertEquals("4096", table.get(1L, "memory"));
     }
 }

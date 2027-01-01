@@ -256,7 +256,7 @@ describe('placement helpers', () => {
 
   it('renders every reason in both languages, and an unknown one as given', () => {
     const reasons = ['quota', 'storage quota', 'cpu pool', 'vcpu step', 'memory', 'local storage', 'volumes unavailable', 'instance snapshots',
-      'volume snapshots on primary storage', 'encrypted volume', 'affinity groups', 'suitable host']
+      'volume snapshots on primary storage', 'encrypted volume', 'affinity groups', 'suitable host', 'image']
     for (const [name, messages] of [['en', en], ['ko_KR', ko]]) {
       const i18n = common.createMockI18n(name, { [name]: messages })
       const t = i18n.global.t

@@ -98,6 +98,7 @@ import com.cloud.storage.VMTemplateVO;
 import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeStats;
 import com.cloud.storage.VolumeVO;
+import com.cloud.storage.dao.DiskGpuImageDao;
 import com.cloud.storage.dao.DiskOfferingDao;
 import com.cloud.storage.dao.SnapshotDao;
 import com.cloud.storage.dao.StoragePoolHostDao;
@@ -136,6 +137,7 @@ public class PlacementServiceImpl extends ManagerBase implements PlacementServic
     static final String REASON_SUITABLE_HOST = "suitable host";
     static final String REASON_VOLUMES_UNAVAILABLE = "volumes unavailable";
     static final String REASON_QUOTA = "quota";
+    static final String REASON_IMAGE = "image";
 
     private static final long MIB = 1024L * 1024L;
     private static final long GIB = 1024L * 1024L * 1024L;
@@ -166,6 +168,8 @@ public class PlacementServiceImpl extends ManagerBase implements PlacementServic
     VMInstanceDao vmInstanceDao;
     @Inject
     VolumeDao volumeDao;
+    @Inject
+    DiskGpuImageDao diskGpuImageDao;
     @Inject
     VMTemplateDao templateDao;
     @Inject
@@ -382,6 +386,7 @@ public class PlacementServiceImpl extends ManagerBase implements PlacementServic
      *         the caller may use, in a state the operation accepts
      */
     PlacementRequest requestOf(CheckPlacementCmd cmd, Account caller) {
+        VmDetailConstants.checkNames(cmd.getDetails());
         Long vmId = cmd.getVirtualMachineId();
         Long volumeId = cmd.getVolumeId();
         Long templateId = cmd.getTemplateId();
@@ -599,6 +604,9 @@ public class PlacementServiceImpl extends ManagerBase implements PlacementServic
 
     Evaluation evaluate(PlacementRequest request) {
         Context context = contextOf(request);
+        if (offeringRefusesImage(context)) {
+            return new Evaluation(context, new ArrayList<>(), false, REASON_IMAGE);
+        }
         if (request.getKind() != PlacementRequest.Kind.ATTACH) {
             try {
                 resourceLimitService.checkWithinQuota(context.owner, context.offering, context.template);
@@ -637,6 +645,44 @@ public class PlacementServiceImpl extends ManagerBase implements PlacementServic
             return new Evaluation(context, candidates, tied, admitting.isEmpty() ? computeReason(context) : REASON_LOCAL_STORAGE);
         }
         return new Evaluation(context, candidates, tied, null);
+    }
+
+    /**
+     * The image is judged where the operation itself checks it: a start with the offering the Instance has checks none, and a volume to
+     * attach is a data disk, since only an attach that names device 0 makes a root volume.
+     */
+    private boolean offeringRefusesImage(Context context) {
+        PlacementRequest request = context.request;
+        List<String> images = new ArrayList<>();
+        switch (request.getKind()) {
+            case ATTACH:
+                return false;
+            case START:
+                if (request.getServiceOfferingId() == null) {
+                    return false;
+                }
+                for (VolumeVO root : volumeDao.findByInstanceAndType(context.vm.getId(), Volume.Type.ROOT)) {
+                    images.add(diskGpuImageDao.ofVolume(root.getId()));
+                }
+                if (images.isEmpty()) {
+                    images.add(null);
+                }
+                break;
+            case DEPLOY_FROM_VOLUME:
+                images.add(diskGpuImageDao.ofVolume(request.getVolumeId()));
+                break;
+            case DEPLOY_FROM_SNAPSHOT:
+                images.add(diskGpuImageDao.ofSnapshot(request.getSnapshotId()));
+                break;
+            default:
+                images.add(diskGpuImageDao.ofTemplate(request.getTemplateId()));
+        }
+        try {
+            images.forEach(image -> userVmManager.checkGpuImage(image, context.subject, context.offering));
+            return false;
+        } catch (InvalidParameterValueException e) {
+            return true;
+        }
     }
 
     /**

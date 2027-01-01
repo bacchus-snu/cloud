@@ -113,6 +113,16 @@ describe('the name of a new snapshot', () => {
     await flushPromises()
   }
   const errors = (wrapper) => wrapper.findAll('.ant-form-item-explain-error').map(node => node.text())
+  // the form shows its errors from a timer, which flushPromises does not wait for
+  const shownErrors = async (wrapper) => {
+    for (let waited = 0; errors(wrapper).length === 0; waited += 10) {
+      if (waited >= 1000) {
+        throw new Error('the form showed no error within ' + waited + ' ms')
+      }
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    return errors(wrapper)
+  }
   const posted = () => postAPI.mock.calls.filter(call => call[0] === 'createSnapshot').map(call => call[1])
 
   it('is left out of the request of an Instance\'s volume when it was typed in and cleared', async () => {
@@ -142,12 +152,12 @@ describe('the name of a new snapshot', () => {
       const wrapper = await wizard()
       wrapper.vm.form.name = bad
       await submit(wrapper)
-      expect(errors(wrapper)).toContain(en['message.error.resource.name.rule'])
+      expect(await shownErrors(wrapper)).toContain(en['message.error.resource.name.rule'])
 
       const volumeForm = await open(TakeSnapshot, { props: { resource: volume } })
       volumeForm.vm.form.name = bad
       await submit(volumeForm)
-      expect(errors(volumeForm)).toContain(en['message.error.resource.name.rule'])
+      expect(await shownErrors(volumeForm)).toContain(en['message.error.resource.name.rule'])
     }
     expect(postAPI).not.toHaveBeenCalled()
   })

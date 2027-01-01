@@ -75,7 +75,9 @@ import com.cloud.vm.VirtualMachine;
 import org.apache.cloudstack.extension.Extension;
 import org.apache.cloudstack.extension.ExtensionHelper;
 import org.apache.cloudstack.framework.extensions.network.NetworkExtensionElement;
+import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
+import org.apache.cloudstack.framework.config.impl.ConfigDepotImpl;
 import com.cloud.dc.dao.DataCenterDao;
 import com.cloud.domain.dao.DomainDao;
 import com.cloud.network.dao.IPAddressDao;
@@ -468,6 +470,10 @@ public class NetworkModelImplTest {
      *         creation, none when null.
      */
     private Map<String, String> metadataOfTheGuest(String guestHostName, DataCenter.NetworkType networkType) {
+        return metadataOfTheGuest(guestHostName, networkType, "uuid", null);
+    }
+
+    private Map<String, String> metadataOfTheGuest(String guestHostName, DataCenter.NetworkType networkType, String vmUuid, String userDataDetails) {
         DataCenterVO zone = mock(DataCenterVO.class);
         when(zone.getName()).thenReturn("zone");
         when(zone.getNetworkType()).thenReturn(networkType);
@@ -485,7 +491,7 @@ public class NetworkModelImplTest {
         Mockito.lenient().when(networkModel.vmInstanceDetailsDao.findGuestHostName(GUEST_VM_ID)).thenReturn(guestHostName);
 
         Map<String, String> metadata = new HashMap<>();
-        for (String[] item : networkModel.generateVmData(null, null, "offering", 1L, "i-2-9-VM", "admin-vm-0", GUEST_VM_ID, "uuid", "10.1.1.9", "key",
+        for (String[] item : networkModel.generateVmData(null, userDataDetails, "offering", 1L, "i-2-9-VM", "admin-vm-0", GUEST_VM_ID, vmUuid, "10.1.1.9", "key",
                 null, false, null)) {
             if (NetworkModel.METATDATA_DIR.equals(item[0])) {
                 metadata.put(item[1], item[2]);
@@ -510,5 +516,62 @@ public class NetworkModelImplTest {
 
         assertEquals("web", metadata.get(NetworkModel.LOCAL_HOSTNAME_FILE));
         assertEquals("admin-vm-0", metadata.get(NetworkModel.PUBLIC_HOSTNAME_FILE));
+    }
+
+    private static final String TOKEN_VM_UUID = "4f6c2a1e-8b3d-4c5f-9a7e-123456789abc";
+
+    private Map<String, String> metadataWithMetricsTokenSecret(String secret, String vmUuid, String userDataDetails) {
+        ConfigDepotImpl depot = mock(ConfigDepotImpl.class);
+        Mockito.lenient().when(depot.getConfigStringValue("vm.metrics.token.secret", ConfigKey.Scope.Global, null)).thenReturn(secret);
+        ConfigKey.init(depot);
+        try {
+            return metadataOfTheGuest(null, DataCenter.NetworkType.Advanced, vmUuid, userDataDetails);
+        } finally {
+            ConfigKey.init(null);
+        }
+    }
+
+    @Test
+    public void theMetadataCarriesTheMetricsTokenOfTheInstance() {
+        Map<String, String> metadata = metadataWithMetricsTokenSecret("test-secret", TOKEN_VM_UUID, null);
+        assertEquals("jfNjbdzoTOEnYfryA0syOjQbtHUAMjNO3RaABVFNrzQ", metadata.get("metrics-token"));
+        assertEquals("surrounding whitespace is not part of the secret", metadata, metadataWithMetricsTokenSecret(" \ttest-secret\n", TOKEN_VM_UUID, null));
+
+        metadata.remove("metrics-token");
+        assertEquals("the other entries", metadataWithMetricsTokenSecret("", TOKEN_VM_UUID, null), metadata);
+    }
+
+    @Test
+    public void theMetadataCarriesNoMetricsTokenWithoutASecret() {
+        for (String secret : new String[] {null, "", "  "}) {
+            assertFalse(metadataWithMetricsTokenSecret(secret, TOKEN_VM_UUID, null).containsKey("metrics-token"));
+        }
+    }
+
+    @Test
+    public void userDataDetailsDoNotReplaceTheMetricsToken() {
+        assertEquals("jfNjbdzoTOEnYfryA0syOjQbtHUAMjNO3RaABVFNrzQ",
+                metadataWithMetricsTokenSecret("test-secret", TOKEN_VM_UUID, "{metrics-token=another}").get("metrics-token"));
+    }
+
+    @Test
+    public void theMetricsTokenSecretIsAnEncryptedDynamicSettingOfTheNetworkModel() {
+        ConfigKey<?> key = java.util.Arrays.stream(networkModel.getConfigKeys()).filter(k -> "vm.metrics.token.secret".equals(k.key())).findFirst().orElse(null);
+        assertNotNull(key);
+        assertEquals("Secure", key.category());
+        assertEquals("", key.defaultValue());
+        assertTrue(key.isDynamic());
+        assertEquals(List.of(ConfigKey.Scope.Global), key.getScopes());
+    }
+
+    @Test
+    public void theMetadataOfAnInstanceIsNotLoggedWithItsCommands() {
+        com.cloud.agent.api.to.VirtualMachineTO to = new com.cloud.agent.api.to.VirtualMachineTO(1L, "i-2-9-VM", VirtualMachine.Type.User, 1, 1000, 1L, 1L, null, "", false, false, "");
+        List<String[]> vmData = new ArrayList<>();
+        vmData.add(new String[] {NetworkModel.METATDATA_DIR, "metrics-token", "the-token"});
+        to.setVmData(vmData);
+
+        assertFalse(com.cloud.serializer.GsonHelper.getGsonLogger().toJson(to).contains("the-token"));
+        assertTrue("the host still receives it", com.cloud.serializer.GsonHelper.getGson().toJson(to).contains("the-token"));
     }
 }

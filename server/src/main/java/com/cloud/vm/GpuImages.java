@@ -16,45 +16,79 @@
 // under the License.
 package com.cloud.vm;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
 
 import org.apache.commons.lang3.StringUtils;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
+import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.offering.ServiceOffering;
+import com.cloud.storage.Volume;
 
 /**
- * Which compute offerings a template's disk runs with. A template made for GPUs carries the resource tag {@link #TAG}, whose value
- * lists the GPU types it is made for: the host tags that name a GPU type, such as {@code a100-40g,a100-80g,a6000}. A template without
- * the tag has no GPU drivers.
+ * Which compute offerings run a disk, by the GPU image the disk holds ({@link com.cloud.storage.dao.DiskGpuImageDao}) and the host tags
+ * that {@link UserVmManager#GpuImageHostTags} names for that image.
  * <ul>
- * <li>An offering with a GPU runs only a disk of a template made for its GPU type, one of the offering's host tags.</li>
- * <li>A new disk from a template made for GPUs (a new Instance, a reinstall) goes only with an offering that has a GPU.</li>
- * <li>A disk that already exists (an offering change, a new Instance from a volume or snapshot) may go to an offering without a GPU
- * whatever its template, so that an Instance can give its GPU back and keep running on CPUs.</li>
+ * <li>An offering with a GPU runs only a disk of an image that the setting names with one of the offering's host tags.</li>
+ * <li>An offering without a GPU runs any disk, so that an Instance can start on CPUs, take a GPU later and give it back.</li>
+ * <li>A disk without an image has no GPU drivers, and an Instance without a root volume is judged as one.</li>
  * </ul>
  * An offering has a GPU when it has a vGPU profile, as listServiceOfferings's gpuenabled filter has it.
  */
 public final class GpuImages {
-    /** the resource tag key of a template made for GPUs; its value is a comma separated list of GPU types */
-    public static final String TAG = "gpu";
+    private static final Logger LOGGER = LogManager.getLogger(GpuImages.class);
 
     private GpuImages() {
     }
 
-    /** @return the GPU types a template's {@link #TAG} value lists, empty for a template without the tag */
-    public static Set<String> typesOf(String tagValue) {
-        if (StringUtils.isBlank(tagValue)) {
-            return Collections.emptySet();
+    /**
+     * @param setting a value of {@link UserVmManager#GpuImageHostTags}
+     * @return the host tags of each image the setting names; nothing at all when any part of it is malformed
+     */
+    public static Map<String, Set<String>> hostTagsByImage(String setting) {
+        try {
+            return parseHostTags(setting);
+        } catch (InvalidParameterValueException e) {
+            LOGGER.warn("No offering with a GPU runs any disk until the setting is corrected: {}", e.getMessage());
+            return Collections.emptyMap();
         }
-        Set<String> types = new TreeSet<>();
-        for (String type : tagValue.split(",")) {
-            if (StringUtils.isNotBlank(type)) {
-                types.add(type.trim());
+    }
+
+    /**
+     * @throws InvalidParameterValueException when the setting is not empty and not of the form image=tag,tag;image=tag
+     */
+    public static Map<String, Set<String>> parseHostTags(String setting) {
+        Map<String, Set<String>> hostTags = new HashMap<>();
+        for (String entry : StringUtils.defaultString(setting).split(";")) {
+            if (StringUtils.isBlank(entry)) {
+                continue;
             }
+            String[] parts = entry.split("=", -1);
+            List<String> tags = parts.length == 2 ? com.cloud.utils.StringUtils.csvTagsToList(parts[1]) : new ArrayList<>();
+            tags.removeIf(String::isEmpty);
+            if (tags.isEmpty() || StringUtils.isBlank(parts[0])) {
+                throw new InvalidParameterValueException(String.format("The setting %s is malformed at [%s]: each of its entries, separated by ';', is image=tag,tag",
+                        UserVmManager.GpuImageHostTags.key(), entry.trim()));
+            }
+            hostTags.computeIfAbsent(parts[0].trim(), image -> new LinkedHashSet<>()).addAll(tags);
         }
-        return types;
+        return hostTags;
+    }
+
+    /**
+     * @param rootVolumes the root volumes an Instance has
+     * @return the ID of the template the Instance's disk is made from, or null when it has no root volume or one not made from a template.
+     *         The template the Instance itself names is no substitute: a root volume of another template may be about to be attached.
+     */
+    public static Long templateIdOf(List<? extends Volume> rootVolumes) {
+        return rootVolumes.isEmpty() ? null : rootVolumes.get(0).getTemplateId();
     }
 
     public static boolean hasGpu(ServiceOffering offering) {
@@ -62,28 +96,28 @@ public final class GpuImages {
     }
 
     /**
-     * @param imageTypes the GPU types of the template the disk is or will be made from ({@link #typesOf})
-     * @param newDisk whether the disk is new from the template rather than one that exists
+     * @param image the GPU image of the disk, or null for a disk without one
+     * @param disk what to call the disk in the answer
      * @return why the offering cannot run the disk, or null when it can
      */
-    public static String refusal(Set<String> imageTypes, ServiceOffering offering, boolean newDisk, String templateName) {
-        if (hasGpu(offering)) {
-            if (imageTypes.isEmpty()) {
-                return String.format("Template %s has no GPU drivers, and offering %s has a GPU: choose the template made for its GPU",
-                        templateName, offering.getName());
-            }
-            for (String tag : com.cloud.utils.StringUtils.csvTagsToList(offering.getHostTag())) {
-                if (imageTypes.contains(tag)) {
-                    return null;
-                }
-            }
-            return String.format("Template %s is made for the GPUs %s, not for the GPU of offering %s: choose the template made for its GPU",
-                    templateName, String.join(", ", imageTypes), offering.getName());
+    public static String refusal(String image, ServiceOffering offering, Map<String, Set<String>> hostTagsByImage, String disk) {
+        if (!hasGpu(offering)) {
+            return null;
         }
-        if (newDisk && !imageTypes.isEmpty()) {
-            return String.format("Template %s is made for the GPUs %s, and offering %s has none: choose a template without GPU drivers",
-                    templateName, String.join(", ", imageTypes), offering.getName());
+        if (image == null) {
+            return String.format("%s holds no GPU image, and offering %s has a GPU: choose an image made for its GPU", disk, offering.getName());
         }
-        return null;
+        Set<String> hostTags = hostTagsByImage.get(image);
+        if (hostTags == null) {
+            return String.format("%s holds the GPU image %s, which is assigned to no GPU offering: choose an image made for the GPU of offering %s", disk, image,
+                    offering.getName());
+        }
+        for (String tag : com.cloud.utils.StringUtils.csvTagsToList(offering.getHostTag())) {
+            if (hostTags.contains(tag)) {
+                return null;
+            }
+        }
+        return String.format("%s holds the GPU image %s, which is not made for the GPU of offering %s: choose an image made for its GPU", disk, image,
+                offering.getName());
     }
 }

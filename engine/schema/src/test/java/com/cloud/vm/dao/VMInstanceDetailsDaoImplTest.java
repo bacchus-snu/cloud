@@ -77,14 +77,18 @@ public class VMInstanceDetailsDaoImplTest {
 
         try (MockedStatic<TransactionLegacy> txn = Mockito.mockStatic(TransactionLegacy.class)) {
             txn.when(TransactionLegacy::currentTxn).thenReturn(mock(TransactionLegacy.class));
-            vmInstanceDetailsDaoImpl.saveDetails(List.of(new VMInstanceDetailVO(1L, "cpuNumber", "4", true),
+            vmInstanceDetailsDaoImpl.saveDetails(List.of(new VMInstanceDetailVO(1L, "keyboard", "us", true),
                     new VMInstanceDetailVO(1L, VmDetailConstants.RESTART_IN_PROGRESS, "job:3", false),
                     new VMInstanceDetailVO(1L, VmDetailConstants.INSTANCE_LEASE_EXPIRY_DATE, "2027-01-15 08:00:00", false),
                     new VMInstanceDetailVO(1L, VmDetailConstants.INSTANCE_LEASE_EXECUTION, "PENDING", false)));
         }
 
-        Assert.assertEquals("a copy of the set read earlier writes none of the lifecycle state back", List.of("cpuNumber"), persisted);
-        assertSparesTheLifecycleState(deleted.getValue(), 1L);
+        Assert.assertEquals("a copy of the set read earlier writes none of the lifecycle state back", List.of("keyboard"), persisted);
+        Set<Object> kept = new java.util.HashSet<>(VmDetailConstants.LIFECYCLE_STATE_DETAILS);
+        kept.addAll(VmDetailConstants.SIZE_DETAILS);
+        Assert.assertTrue(deleted.getValue().getWhereClause().contains("name NOT IN"));
+        Assert.assertEquals(Set.of(1L), valuesOf(deleted.getValue(), "vm_id"));
+        Assert.assertEquals(kept, valuesOf(deleted.getValue(), "name"));
     }
 
     @Test
@@ -98,12 +102,12 @@ public class VMInstanceDetailsDaoImplTest {
 
         try (MockedStatic<TransactionLegacy> txn = Mockito.mockStatic(TransactionLegacy.class)) {
             txn.when(TransactionLegacy::currentTxn).thenReturn(mock(TransactionLegacy.class));
-            vmInstanceDetailsDaoImpl.saveDetails(List.of(new VMInstanceDetailVO(1L, "cpuNumber", "4", true),
+            vmInstanceDetailsDaoImpl.saveDetails(List.of(new VMInstanceDetailVO(1L, "keyboard", "us", true),
                     new VMInstanceDetailVO(1L, "LEASEEXPIRYDATE", "2099-01-01 00:00:00", true),
                     new VMInstanceDetailVO(1L, "RestartInProgress", "job:3", true)));
         }
 
-        Assert.assertEquals(List.of("cpuNumber"), persisted);
+        Assert.assertEquals(List.of("keyboard"), persisted);
     }
 
     @Test
@@ -221,5 +225,42 @@ public class VMInstanceDetailsDaoImplTest {
         Mockito.verify(vmInstanceDetailsDaoImpl, Mockito.times(1)).listBy(any(SearchCriteria.class));
         Assert.assertEquals(Set.of(1L, 2L, 3L), valuesOf(search.getValue(), "vm_id"));
         Assert.assertTrue(vmInstanceDetailsDaoImpl.findSshNamePrefixes(List.of()).isEmpty());
+    }
+
+    private static final List<String> SIZES_AND_LOOK_ALIKES = List.of("cpuNumber", "cpuSpeed", "memory", "MEMORY", "cpuNumber ", "cpuN\u00famber");
+
+    private List<String> namesPersistedBy(java.util.function.Consumer<List<VMInstanceDetailVO>> save, ArgumentCaptor<SearchCriteria<VMInstanceDetailVO>> deleted) {
+        List<String> persisted = new ArrayList<>();
+        doAnswer(i -> {
+            persisted.add(((VMInstanceDetailVO) i.getArgument(0)).getName());
+            return i.getArgument(0);
+        }).when(vmInstanceDetailsDaoImpl).persist(any(VMInstanceDetailVO.class));
+        doReturn(1).when(vmInstanceDetailsDaoImpl).expunge(deleted.capture());
+        List<VMInstanceDetailVO> details = new ArrayList<>(List.of(new VMInstanceDetailVO(1L, "keyboard", "us", true),
+                new VMInstanceDetailVO(1L, VmDetailConstants.RESTART_IN_PROGRESS, "job:3", false)));
+        SIZES_AND_LOOK_ALIKES.forEach(name -> details.add(new VMInstanceDetailVO(1L, name, "4", true)));
+        try (MockedStatic<TransactionLegacy> txn = Mockito.mockStatic(TransactionLegacy.class)) {
+            txn.when(TransactionLegacy::currentTxn).thenReturn(mock(TransactionLegacy.class));
+            save.accept(details);
+        }
+        return persisted;
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void aWholeSaveNeitherWritesNorDeletesTheSizeOfTheInstance() {
+        ArgumentCaptor<SearchCriteria<VMInstanceDetailVO>> deleted = ArgumentCaptor.forClass(SearchCriteria.class);
+        Assert.assertEquals(List.of("keyboard"), namesPersistedBy(vmInstanceDetailsDaoImpl::saveDetails, deleted));
+        Assert.assertTrue(valuesOf(deleted.getValue(), "name").containsAll(VmDetailConstants.SIZE_DETAILS));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void theSaveOfANewInstanceWritesItsSize() {
+        ArgumentCaptor<SearchCriteria<VMInstanceDetailVO>> deleted = ArgumentCaptor.forClass(SearchCriteria.class);
+        List<String> expected = new ArrayList<>(List.of("keyboard"));
+        expected.addAll(SIZES_AND_LOOK_ALIKES);
+        Assert.assertEquals(expected, namesPersistedBy(vmInstanceDetailsDaoImpl::saveDetailsOfNewInstance, deleted));
+        assertSparesTheLifecycleState(deleted.getValue(), 1L);
     }
 }

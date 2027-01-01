@@ -28,6 +28,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Collectors;
 
 import org.apache.commons.collections.CollectionUtils;
 import org.junit.AfterClass;
@@ -35,6 +36,7 @@ import org.junit.Assert;
 import org.junit.BeforeClass;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
@@ -43,6 +45,7 @@ import org.mockito.junit.MockitoJUnitRunner;
 
 import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeVO;
+import com.cloud.utils.Pair;
 import com.cloud.utils.db.Filter;
 import com.cloud.utils.db.SearchBuilder;
 import com.cloud.utils.db.SearchCriteria;
@@ -204,5 +207,20 @@ public class VolumeDaoImplTest {
         Mockito.verify(volumeDao, Mockito.times(1)).searchIncludingRemoved(
                 Mockito.any(SearchCriteria.class), Mockito.any(Filter.class), Mockito.eq(null),
                 Mockito.eq(false));
+    }
+
+    @Test
+    public void aTemplateIsUsedOnAPoolWhileAVolumeThatIsNotRemovedIsThere() {
+        ArgumentCaptor<SearchCriteria<Long>> search = ArgumentCaptor.forClass(SearchCriteria.class);
+        Mockito.doReturn(List.of(1L), List.of(0L)).when(volumeDao).customSearchIncludingRemoved(search.capture(), Mockito.isNull());
+
+        Assert.assertTrue(volumeDao.isAnyVolumeActivelyUsingTemplateOnPool(81L, 11L));
+        Assert.assertFalse(volumeDao.isAnyVolumeActivelyUsingTemplateOnPool(81L, 11L));
+
+        SearchCriteria<Long> volumes = search.getValue();
+        String where = volumes.getWhereClause();
+        Assert.assertTrue(where, where.matches("volumes\\.pool_id\\s*=\\s*\\?\\s+AND volumes\\.template_id\\s*=\\s*\\?\\s+AND volumes\\.removed IS NULL\\s*"));
+        Assert.assertEquals(List.of(11L, 81L), volumes.getValues().stream().map(Pair::second).collect(Collectors.toList()));
+        Assert.assertEquals("the template's own row is not asked for", List.of(), new ArrayList<>(volumes.getJoins() == null ? List.of() : volumes.getJoins()));
     }
 }

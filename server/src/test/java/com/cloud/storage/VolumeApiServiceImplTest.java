@@ -139,6 +139,7 @@ import com.cloud.service.dao.ServiceOfferingDetailsDao;
 import com.cloud.storage.Storage.ProvisioningType;
 import com.cloud.storage.Volume.Type;
 import com.cloud.storage.clvm.ClvmPoolManager;
+import com.cloud.storage.dao.DiskGpuImageDao;
 import com.cloud.storage.dao.DiskOfferingDao;
 import com.cloud.storage.dao.SnapshotDao;
 import com.cloud.storage.dao.StoragePoolTagsDao;
@@ -237,6 +238,8 @@ public class VolumeApiServiceImplTest {
     private StoragePoolTagsDao storagePoolTagsDao;
     @Mock
     private VMTemplateDao templateDao;
+    @Mock
+    private DiskGpuImageDao diskGpuImageDao;
     @Mock
     private ServiceOfferingJoinDao serviceOfferingJoinDao;
     @Mock
@@ -3793,5 +3796,80 @@ public class VolumeApiServiceImplTest {
 
         e = Assert.assertThrows(InvalidParameterValueException.class, () -> volumeApiServiceImpl.attachVolumeToVM(41L, 2002L, null, false, false));
         Assert.assertTrue(e.getMessage(), e.getMessage().contains("start the Instance first"));
+    }
+
+    @Test
+    public void aRootVolumeIsAttachedOnlyToAnInstanceWhoseOfferingRunsItsImage() {
+        Mockito.when(diskGpuImageDao.ofVolume(6L)).thenReturn("image-2");
+        ServiceOfferingVO offering = Mockito.mock(ServiceOfferingVO.class);
+        Mockito.lenient().when(serviceOfferingDao.findByIdIncludingRemoved(2L, 1L)).thenReturn(offering);
+        Mockito.lenient().doThrow(new InvalidParameterValueException("refused by the image rule")).when(userVmManager)
+                .checkGpuImage(eq("image-2"), any(), eq(offering));
+
+        InvalidParameterValueException e = Assert.assertThrows(InvalidParameterValueException.class,
+                () -> volumeApiServiceImpl.attachVolumeToVM(2L, 6L, 0L, false, false));
+
+        Assert.assertEquals("refused by the image rule", e.getMessage());
+        Mockito.verify(_jobMgr, Mockito.never()).updateAsyncJobAttachment(anyLong(), anyString(), anyLong());
+    }
+
+    @Test
+    public void aRootVolumeWithoutAnImageIsCheckedAndADataDiskIsNot() {
+        Mockito.lenient().doThrow(new InvalidParameterValueException("refused by the image rule")).when(userVmManager)
+                .checkGpuImage(Mockito.isNull(), any(), any());
+
+        InvalidParameterValueException e = Assert.assertThrows(InvalidParameterValueException.class,
+                () -> volumeApiServiceImpl.attachVolumeToVM(2L, 6L, 0L, false, false));
+        Assert.assertEquals("refused by the image rule", e.getMessage());
+
+        Mockito.clearInvocations(userVmManager);
+        try (MockedConstruction<CheckedReservation> reservation = Mockito.mockConstruction(CheckedReservation.class)) {
+            volumeApiServiceImpl.attachVolumeToVM(4L, 10L, 1L, false, false);
+        } catch (RuntimeException afterTheChecks) {
+            // the attach job itself is not part of the fixture
+        }
+        Mockito.verify(userVmManager, Mockito.never()).checkGpuImage(any(), any(), any());
+        Mockito.verify(_jobMgr).updateAsyncJobAttachment(anyLong(), anyString(), anyLong());
+    }
+
+    private void attachInTheDatabase(long deviceId) {
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        Mockito.lenient().when(vm.getId()).thenReturn(2L);
+        Mockito.lenient().when(vm.getServiceOfferingId()).thenReturn(1L);
+        VMInstanceVO locked = Mockito.mock(VMInstanceVO.class);
+        Mockito.lenient().when(locked.getId()).thenReturn(2L);
+        Mockito.lenient().when(locked.getServiceOfferingId()).thenReturn(22L);
+        Mockito.lenient().when(_vmInstanceDao.lockRow(2L, true)).thenReturn(locked);
+        VolumeVO volume = Mockito.mock(VolumeVO.class);
+        Mockito.lenient().when(volume.getId()).thenReturn(6L);
+        Mockito.lenient().when(diskGpuImageDao.ofVolume(6L)).thenReturn("image-1");
+        volumeApiServiceImpl.recordAttachedVolume(vm, volume, deviceId);
+    }
+
+    @Test
+    public void aRootIsAttachedOnceItsImageSuitsTheOfferingOfTheLockedInstance() {
+        ServiceOfferingVO committed = Mockito.mock(ServiceOfferingVO.class);
+        Mockito.when(serviceOfferingDao.findByIdIncludingRemoved(2L, 22L)).thenReturn(committed);
+
+        attachInTheDatabase(0L);
+
+        InOrder order = Mockito.inOrder(_vmInstanceDao, serviceOfferingDao, diskGpuImageDao, userVmManager, volumeDaoMock);
+        order.verify(_vmInstanceDao).lockRow(2L, true);
+        order.verify(serviceOfferingDao).findByIdIncludingRemoved(2L, 22L);
+        order.verify(userVmManager).checkGpuImage(eq("image-1"), any(), eq(committed));
+        order.verify(volumeDaoMock).attachVolume(6L, 2L, 0L);
+        Mockito.verify(diskGpuImageDao).ofVolume(6L);
+    }
+
+    @Test
+    public void aRootRefusedOnTheLockedInstanceIsNotAttachedAndADataDiskTakesNoLock() {
+        Mockito.doThrow(new InvalidParameterValueException("refused by the image rule")).when(userVmManager).checkGpuImage(any(), any(), any());
+
+        Assert.assertThrows(InvalidParameterValueException.class, () -> attachInTheDatabase(0L));
+        Mockito.verify(volumeDaoMock, Mockito.never()).attachVolume(anyLong(), anyLong(), anyLong());
+
+        attachInTheDatabase(1L);
+        Mockito.verify(volumeDaoMock).attachVolume(6L, 2L, 1L);
+        Mockito.verify(_vmInstanceDao, Mockito.times(1)).lockRow(2L, true);
     }
 }

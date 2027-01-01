@@ -233,10 +233,12 @@ describe('deploy wizard API guards', () => {
       expect(offeringCalls().pop()).toMatchObject({ templateid: 't-stock', keyword: 'gtx' })
       expect(names(wrapper)).toEqual(['cpu'])
 
-      // an existing disk may go to any offering of its image or without a GPU: the server is not asked for a template's
+      // another image source names its own image, and only that one
       wrapper.vm.updateFieldValue('volumeid', 'v-1')
       await flushPromises()
-      expect(offeringCalls().pop().templateid).toBeUndefined()
+      const last = offeringCalls().pop()
+      expect(last.volumeid).toBe('v-1')
+      expect(last.templateid).toBeUndefined()
     })
   })
 

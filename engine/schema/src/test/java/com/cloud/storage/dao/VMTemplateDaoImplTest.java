@@ -41,6 +41,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
@@ -48,15 +49,19 @@ import org.mockito.junit.MockitoJUnitRunner;
 import com.cloud.cpu.CPU;
 import com.cloud.host.dao.HostDao;
 import com.cloud.hypervisor.Hypervisor;
+import com.cloud.server.ResourceTag;
 import com.cloud.storage.Storage;
 import com.cloud.storage.VMTemplateVO;
 import com.cloud.storage.VMTemplateZoneVO;
+import com.cloud.tags.ResourceTagVO;
+import com.cloud.tags.dao.ResourceTagDao;
 import com.cloud.utils.Pair;
 import com.cloud.utils.db.Filter;
 import com.cloud.utils.db.GenericSearchBuilder;
 import com.cloud.utils.db.JoinBuilder;
 import com.cloud.utils.db.SearchBuilder;
 import com.cloud.utils.db.SearchCriteria;
+import com.cloud.utils.db.TransactionLegacy;
 
 @RunWith(MockitoJUnitRunner.class)
 public class VMTemplateDaoImplTest {
@@ -66,6 +71,9 @@ public class VMTemplateDaoImplTest {
 
     @Mock
     VMTemplateZoneDao templateZoneDao;
+
+    @Mock
+    private ResourceTagDao resourceTagDao;
 
     @Spy
     @InjectMocks
@@ -417,5 +425,48 @@ public class VMTemplateDaoImplTest {
                 Hypervisor.HypervisorType.KVM, CPU.CPUArch.amd64, "");
 
         assertNull(result);
+    }
+
+    private boolean remove(Storage.ImageFormat format, TransactionLegacy txn) {
+        VMTemplateVO template = mock(VMTemplateVO.class);
+        when(template.getFormat()).thenReturn(format);
+        doReturn(template).when(templateDao).findById(81L);
+        doReturn(new VMTemplateVO()).when(templateDao).createForUpdate();
+        Mockito.lenient().doReturn(true).when(templateDao).update(Mockito.eq(81L), any(VMTemplateVO.class));
+        try (MockedStatic<TransactionLegacy> current = Mockito.mockStatic(TransactionLegacy.class)) {
+            current.when(TransactionLegacy::currentTxn).thenReturn(txn);
+            return templateDao.remove(81L);
+        }
+    }
+
+    private static ResourceTagVO tag(long id, String key) {
+        ResourceTagVO tag = mock(ResourceTagVO.class);
+        Mockito.lenient().when(tag.getId()).thenReturn(id);
+        when(tag.getKey()).thenReturn(key);
+        return tag;
+    }
+
+    @Test
+    public void onlyTheTagOfExactlyTheGpuImageOutlivesATemplate() {
+        List<ResourceTagVO> tags = List.of(tag(1L, "owners"), tag(2L, "gpu-image"), tag(3L, "GPU-Image"), tag(4L, "gpu-im\u00e1ge"), tag(5L, "gpu-image "), tag(6L, "gpu"));
+        doReturn(tags).when(resourceTagDao).listBy(81L, ResourceTag.ResourceObjectType.Template);
+        TransactionLegacy txn = mock(TransactionLegacy.class);
+
+        Assert.assertTrue(remove(Storage.ImageFormat.QCOW2, txn));
+
+        for (long id : new long[] {1L, 3L, 4L, 5L, 6L}) {
+            Mockito.verify(resourceTagDao).remove(id);
+        }
+        Mockito.verify(resourceTagDao, Mockito.never()).remove(2L);
+        Mockito.verify(resourceTagDao, Mockito.never()).removeByIdAndType(Mockito.anyLong(), any());
+        Mockito.verify(txn).commit();
+    }
+
+    @Test
+    public void everyTagOfAnIsoGoesWithIt() {
+        Assert.assertTrue(remove(Storage.ImageFormat.ISO, mock(TransactionLegacy.class)));
+
+        Mockito.verify(resourceTagDao).removeByIdAndType(81L, ResourceTag.ResourceObjectType.ISO);
+        Mockito.verify(resourceTagDao, Mockito.never()).listBy(Mockito.anyLong(), any());
     }
 }

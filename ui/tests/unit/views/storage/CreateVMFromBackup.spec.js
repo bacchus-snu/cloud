@@ -109,6 +109,13 @@ describe('creating an instance from a backup: its name', () => {
     const wrapper = await open()
     await submit(wrapper, 'my vm')
     expect(posted()).toHaveLength(0)
+    // the form shows its errors from a timer, which flushPromises does not wait for
+    for (let waited = 0; !wrapper.find('.ant-form-item-explain-error').exists(); waited += 10) {
+      if (waited >= 1000) {
+        throw new Error('the form showed no error within ' + waited + ' ms')
+      }
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
     expect(wrapper.find('.ant-form-item-explain-error').text()).toBe(en['message.error.instance.name.rule'])
   })
 

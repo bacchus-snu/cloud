@@ -16,8 +16,10 @@
 // under the License.
 package org.apache.cloudstack.api.command.user.vm;
 
+import com.cloud.exception.AccountLimitException;
 import com.cloud.exception.InsufficientCapacityException;
 import com.cloud.exception.InvalidParameterValueException;
+import com.cloud.exception.PermissionDeniedException;
 import com.cloud.exception.ResourceUnavailableException;
 import com.cloud.user.Account;
 import com.cloud.uservm.UserVm;
@@ -332,6 +334,9 @@ public class UpdateVMCmd extends BaseCustomIdCmd implements SecurityGroupAction,
         UserVm result = null;
         try {
             result = _userVmService.updateVirtualMachine(this);
+        } catch (InvalidParameterValueException | PermissionDeniedException | AccountLimitException | ServerApiException e) {
+            // the API answers these to any caller with their own text, and hides that of others
+            throw e;
         } catch (CloudRuntimeException e) {
             throw new CloudRuntimeException(String.format("Failed to update Instance, due to: %s", e.getLocalizedMessage()), e);
         }

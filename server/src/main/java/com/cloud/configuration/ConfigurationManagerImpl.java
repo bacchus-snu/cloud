@@ -820,7 +820,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
 
         final String validationMsg = validateConfigurationValue(name, value, scope);
         if (validationMsg != null) {
-            logger.error("Invalid value [{}] for configuration [{}] due to [{}].", value, name, validationMsg);
+            logger.error("Invalid value [{}] for configuration [{}] due to [{}].", shouldEncryptValue(category) ? "*****" : value, name, validationMsg);
             throw new InvalidParameterValueException(validationMsg);
         }
 
@@ -960,7 +960,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
 
         String previousValue = _configDao.getValue(name);
         if (!_configDao.update(name, category, value)) {
-            logger.error("Failed to update configuration option, name: {}, value: {}", name, value);
+            logger.error("Failed to update configuration option, name: {}, value: {}", name, shouldEncryptValue(category) ? "*****" : value);
             throw new CloudRuntimeException("Failed to update configuration value. Please contact Cloud Support.");
         }
         _configDepot.invalidateConfigCache(name, ConfigKey.Scope.Global, null);

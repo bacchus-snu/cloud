@@ -25,6 +25,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import javax.inject.Inject;
 import javax.naming.ConfigurationException;
@@ -214,9 +216,15 @@ public class ResourceMetaDataManagerImpl extends ManagerBase implements Resource
     public boolean addResourceMetaData(final String resourceId, final ResourceObjectType resourceType, final Map<String, String> details, final boolean forDisplay) {
         refuseLifecycleState(resourceType, details.keySet());
         refuseDetailsKeptBySystem(resourceType, details.keySet());
+        if (resourceType == ResourceObjectType.UserVm) {
+            VmDetailConstants.checkNames(details);
+        }
         long id = resourceManagerUtil.getResourceId(resourceId, resourceType);
         checkCallerMayChangeDetailsOf(resourceType, id);
+        refuseHiddenDetailsOfInstance(resourceType, id, details.keySet());
         checkDetailNames(resourceType, details::keySet);
+        Collection<String> storedNames = resourceType == ResourceObjectType.UserVm ? s_daoMap.get(resourceType).listDetails(id).stream().map(ResourceDetail::getName)
+                .collect(Collectors.toList()) : Collections.emptyList();
         return Transaction.execute(new TransactionCallback<Boolean>() {
             @Override
             public Boolean doInTransaction(TransactionStatus status) {
@@ -228,7 +236,7 @@ public class ResourceMetaDataManagerImpl extends ManagerBase implements Resource
                     }
 
                     DetailDaoHelper newDetailDaoHelper = new DetailDaoHelper(resourceType);
-                    newDetailDaoHelper.addDetail(id, key, value, forDisplay);
+                    newDetailDaoHelper.addDetail(id, VmDetailConstants.storedName(storedNames, key), value, forDisplay);
                 }
 
                 return true;
@@ -244,12 +252,18 @@ public class ResourceMetaDataManagerImpl extends ManagerBase implements Resource
         Collection<String> names = key != null ? Collections.singletonList(key) : namesRemovedWithEveryDetail(resourceType, id);
         refuseLifecycleState(resourceType, names);
         refuseDetailsKeptBySystem(resourceType, names);
+        if (resourceType == ResourceObjectType.UserVm && key != null && !callerIsRootAdmin()) {
+            VmDetailConstants.checkNames(Collections.singletonMap(key, null));
+        }
         checkCallerMayChangeDetailsOf(resourceType, id);
+        refuseHiddenDetailsOfInstance(resourceType, id, names);
 
         DetailDaoHelper newDetailDaoHelper = new DetailDaoHelper(resourceType);
         checkDetailNames(resourceType, () -> key != null ? Collections.singletonList(key) : s_daoMap.get(resourceType).listDetailsKeyPairs(id).keySet());
         if (key != null) {
             newDetailDaoHelper.removeDetail(id, key);
+        } else if (resourceType == ResourceObjectType.UserVm) {
+            _userVmDetailDao.removeDetailsButSize(id);
         } else {
             newDetailDaoHelper.removeDetails(id);
         }
@@ -280,7 +294,7 @@ public class ResourceMetaDataManagerImpl extends ManagerBase implements Resource
 
     /**
      * @return the names, among those whose details callers may not remove, of the details that removing every detail of the resource
-     *         removes; an Instance's whole removal leaves its lifecycle state
+     *         removes; an Instance's whole removal leaves its lifecycle state and its size
      */
     private Collection<String> namesRemovedWithEveryDetail(ResourceObjectType resourceType, long id) {
         if (resourceType != ResourceObjectType.UserVm && resourceType != ResourceObjectType.ServiceOffering && resourceType != ResourceObjectType.Volume) {
@@ -288,7 +302,7 @@ public class ResourceMetaDataManagerImpl extends ManagerBase implements Resource
         }
         Set<String> names = new HashSet<>(s_daoMap.get(resourceType).listDetailsKeyPairs(id).keySet());
         if (resourceType == ResourceObjectType.UserVm) {
-            names.removeIf(VmDetailConstants::isLifecycleState);
+            names.removeIf(name -> VmDetailConstants.isLifecycleState(name) || VmDetailConstants.sizeDetail(name) != null);
         }
         return names;
     }
@@ -336,18 +350,34 @@ public class ResourceMetaDataManagerImpl extends ManagerBase implements Resource
     }
 
     /**
-     * The details naming an Instance are fixed at the Instance's creation, and the snapshot a volume not created yet is created from at
-     * its allocation; only a root administrator sets or removes them, under any case of their names.
+     * The details naming an Instance are fixed at the Instance's creation, those that size it change with the Instance's update or its
+     * offering, and the snapshot a volume not created yet is created from is fixed at its allocation; only a root administrator sets or
+     * removes them, under any case of their names.
      */
     private void refuseDetailsKeptBySystem(ResourceObjectType resourceType, Collection<String> names) {
         String kept = null;
         if (resourceType == ResourceObjectType.UserVm) {
-            kept = names.stream().map(VmDetailConstants::namingDetail).filter(Objects::nonNull).findFirst().orElse(null);
+            kept = names.stream().flatMap(name -> Stream.of(VmDetailConstants.namingDetail(name), VmDetailConstants.sizeDetail(name)))
+                    .filter(Objects::nonNull).findFirst().orElse(null);
         } else if (resourceType == ResourceObjectType.Volume && names.stream().anyMatch(Volume.SNAPSHOT_TO_CREATE_FROM::equalsIgnoreCase)) {
             kept = Volume.SNAPSHOT_TO_CREATE_FROM;
         }
         if (kept != null && !callerIsRootAdmin()) {
             throw new InvalidParameterValueException(String.format("You're not allowed to set or remove the restricted setting: %s", kept));
+        }
+    }
+
+    /**
+     * An Instance's hidden details are written by the server, as an update of the Instance has it.
+     */
+    private void refuseHiddenDetailsOfInstance(ResourceObjectType resourceType, long id, Collection<String> names) {
+        if (resourceType != ResourceObjectType.UserVm || callerIsRootAdmin()) {
+            return;
+        }
+        for (ResourceDetail detail : s_daoMap.get(resourceType).listDetails(id)) {
+            if (!detail.isDisplay() && !VmDetailConstants.isLifecycleState(detail.getName()) && names.stream().anyMatch(detail.getName()::equalsIgnoreCase)) {
+                throw new InvalidParameterValueException(String.format("You're not allowed to set or remove the non-displayable setting: %s", detail.getName()));
+            }
         }
     }
 

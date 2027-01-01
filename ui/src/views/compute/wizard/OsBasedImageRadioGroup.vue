@@ -73,6 +73,7 @@
             <a-tag v-if="item.requireshvm" style="margin-left: 8px;">
               {{ $t('label.requireshvm') }}
             </a-tag>
+            <image-gpu-line v-if="inputDecorator === 'templateid'" :image="item" />
           </a-radio>
         </a-radio-group>
       </a-list-item>
@@ -100,12 +101,14 @@
 <script>
 import OsLogo from '@/components/widgets/OsLogo'
 import ResourceIcon from '@/components/view/ResourceIcon'
+import ImageGpuLine from '@views/compute/wizard/ImageGpuLine'
 
 export default {
   name: 'OsBasedImageRadioGroup',
   components: {
     OsLogo,
-    ResourceIcon
+    ResourceIcon,
+    ImageGpuLine
   },
   props: {
     imagesList: {
@@ -148,7 +151,7 @@ export default {
       this.onSelectTemplateIso()
     },
     imagesList () {
-      if (this.value === '' && this.imagesList && this.imagesList.length > 0) {
+      if (this.value === '' && !this.preFillContent?.keepsImage && this.imagesList && this.imagesList.length > 0) {
         this.onClickRow(this.imagesList[0])
       }
     }

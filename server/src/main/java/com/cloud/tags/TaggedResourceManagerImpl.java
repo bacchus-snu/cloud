@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import javax.inject.Inject;
 import javax.naming.ConfigurationException;
@@ -35,6 +36,7 @@ import com.cloud.domain.PartOf;
 import com.cloud.event.ActionEvent;
 import com.cloud.event.EventTypes;
 import com.cloud.exception.InvalidParameterValueException;
+import com.cloud.exception.PermissionDeniedException;
 import com.cloud.network.security.SecurityGroupRuleVO;
 import com.cloud.network.security.SecurityGroupVO;
 import com.cloud.network.vpc.NetworkACLItemVO;
@@ -48,6 +50,7 @@ import com.cloud.server.TaggedResourceService;
 import com.cloud.storage.DataStoreRole;
 import com.cloud.storage.SnapshotPolicyVO;
 import com.cloud.storage.VolumeVO;
+import com.cloud.storage.dao.DiskGpuImageDao;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.tags.dao.ResourceTagDao;
 import com.cloud.user.Account;
@@ -180,11 +183,20 @@ public class TaggedResourceManagerImpl extends ManagerBase implements TaggedReso
         }
     }
 
+    /** The GPU image that a template's tag names decides which compute offerings with a GPU run the disks made from it. */
+    private void refuseGpuImageOfTemplate(ResourceObjectType resourceType, Stream<String> keys, Account caller) {
+        if (resourceType == ResourceObjectType.Template && keys.anyMatch(DiskGpuImageDao.TEMPLATE_TAG::equals) && !_accountMgr.isRootAdmin(caller.getId())) {
+            throw new PermissionDeniedException(String.format("Only a root administrator creates or deletes the tag %s of a Template", DiskGpuImageDao.TEMPLATE_TAG));
+        }
+    }
+
     @Override
     @DB
     @ActionEvent(eventType = EventTypes.EVENT_TAGS_CREATE, eventDescription = "creating resource tags")
     public List<ResourceTag> createTags(final List<String> resourceIds, final ResourceObjectType resourceType, final Map<String, String> tags, final String customer) {
         final Account caller = CallContext.current().getCallingAccount();
+
+        refuseGpuImageOfTemplate(resourceType, tags.keySet().stream(), caller);
 
         final List<ResourceTag> resourceTags = new ArrayList<>(tags.size());
 
@@ -286,6 +298,7 @@ public class TaggedResourceManagerImpl extends ManagerBase implements TaggedReso
             return false;
         }
         checkTagsDeletePermission(tagsToDelete, caller);
+        refuseGpuImageOfTemplate(resourceType, tagsToDelete.stream().map(ResourceTag::getKey), caller);
 
         //Remove the tags
         Transaction.execute(new TransactionCallbackNoReturn() {

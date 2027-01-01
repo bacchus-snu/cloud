@@ -32,24 +32,28 @@ const namesOf = (types) => {
 
 // the resource tag of a template made for GPUs: the GPU types (host tags) it is made for, comma separated
 export const IMAGE_GPU_TAG = 'gpu'
+// the resource tag with the exact version of the NVIDIA driver a template carries
+export const IMAGE_DRIVER_TAG = 'nvidia'
+
+const tagValue = (template, key) => String(((template && template.tags) || []).find(t => t.key === key)?.value || '')
 
 /** The GPU types a template is made for, from its tag; none for a template without GPU drivers. */
 export function imageGpuTypes (template) {
-  const tag = ((template && template.tags) || []).find(t => t.key === IMAGE_GPU_TAG)
-  return String((tag && tag.value) || '').split(',').map(type => type.trim()).filter(type => type)
+  return tagValue(template, IMAGE_GPU_TAG).split(',').map(type => type.trim()).filter(type => type)
 }
 
-/**
- * Whether an offering runs a disk of the template, as the server's GpuImages decides: an offering with a GPU needs a
- * template made for its GPU type, and a new disk from a template made for GPUs (a new instance, a reinstall) needs an
- * offering with a GPU. A disk that already exists may always go to an offering without a GPU.
- */
-export function imageFitsOffering (template, offering, newDisk) {
-  const types = imageGpuTypes(template)
-  if (offering && offering.vgpuprofileid) {
-    return hostTagsOf(offering).some(tag => types.includes(tag))
+/** The NVIDIA driver version of a template, from its tag; undefined without one. */
+export function imageDriver (template) {
+  return tagValue(template, IMAGE_DRIVER_TAG).trim() || undefined
+}
+
+/** The wizard's own filter over what the template's tag shows; the server's list and refusals are what decide. */
+export function imageFitsOffering (template, offering) {
+  if (!offering || !offering.vgpuprofileid) {
+    return true
   }
-  return !newDisk || types.length === 0
+  const types = imageGpuTypes(template)
+  return hostTagsOf(offering).some(tag => types.includes(tag))
 }
 
 /**

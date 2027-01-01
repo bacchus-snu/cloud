@@ -39,21 +39,32 @@ describe('the offerings a template runs with', () => {
     expect(gpuType.imageGpuTypes(null)).toEqual([])
   })
 
-  it('gives an offering with a GPU only a template made for its type, whatever the disk', () => {
-    for (const newDisk of [true, false]) {
-      expect(gpuType.imageFitsOffering(a100Image, gpuOffering('a6000'), newDisk)).toBe(true)
-      expect(gpuType.imageFitsOffering(a100Image, gpuOffering('a100-40g,a100-40g-nvswitch'), newDisk)).toBe(true)
-      expect(gpuType.imageFitsOffering(a100Image, gpuOffering('gtx1080'), newDisk)).toBe(false)
-      expect(gpuType.imageFitsOffering(gtxImage, gpuOffering('a6000'), newDisk)).toBe(false)
-      expect(gpuType.imageFitsOffering(plain, gpuOffering('a6000'), newDisk)).toBe(false)
-    }
+  it('drops the spaces and empty items of the tag value', () => {
+    expect(gpuType.imageGpuTypes(template(' a100-40g , , a6000,'))).toEqual(['a100-40g', 'a6000'])
+    expect(gpuType.imageGpuTypes(template(' , '))).toEqual([])
   })
 
-  it('makes a new disk of a GPU template only with a GPU, while an existing one moves to the CPU offering', () => {
-    expect(gpuType.imageFitsOffering(a100Image, cpu, true)).toBe(false)
-    expect(gpuType.imageFitsOffering(a100Image, cpu, false)).toBe(true)
-    expect(gpuType.imageFitsOffering(plain, cpu, true)).toBe(true)
-    expect(gpuType.imageFitsOffering(plain, cpu, false)).toBe(true)
+  it('gives an offering with a GPU only a template made for its type', () => {
+    expect(gpuType.imageFitsOffering(a100Image, gpuOffering('a6000'))).toBe(true)
+    expect(gpuType.imageFitsOffering(a100Image, gpuOffering('a100-40g,a100-40g-nvswitch'))).toBe(true)
+    expect(gpuType.imageFitsOffering(a100Image, gpuOffering('gtx1080'))).toBe(false)
+    expect(gpuType.imageFitsOffering(gtxImage, gpuOffering('a6000'))).toBe(false)
+    expect(gpuType.imageFitsOffering(plain, gpuOffering('a6000'))).toBe(false)
+  })
+
+  it('gives an offering without a GPU every template', () => {
+    expect(gpuType.imageFitsOffering(a100Image, cpu)).toBe(true)
+    expect(gpuType.imageFitsOffering(gtxImage, cpu)).toBe(true)
+    expect(gpuType.imageFitsOffering(plain, cpu)).toBe(true)
+  })
+
+  it('reads the exact driver version from the nvidia tag, none without it', () => {
+    const tagged = (value) => ({ tags: [{ key: 'gpu', value: 'a6000' }, { key: 'nvidia', value }] })
+    expect(gpuType.imageDriver(tagged(' 620.70.10 '))).toBe('620.70.10')
+    expect(gpuType.imageDriver(tagged(''))).toBeUndefined()
+    expect(gpuType.imageDriver(a100Image)).toBeUndefined()
+    expect(gpuType.imageDriver({})).toBeUndefined()
+    expect(gpuType.imageDriver(null)).toBeUndefined()
   })
 })
 

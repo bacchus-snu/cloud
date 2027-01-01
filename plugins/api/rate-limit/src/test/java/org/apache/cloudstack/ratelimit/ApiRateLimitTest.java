@@ -26,8 +26,12 @@ import java.util.Collections;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import javax.naming.ConfigurationException;
+
+import net.sf.ehcache.Cache;
+import net.sf.ehcache.CacheManager;
 
 import org.junit.Before;
 import org.junit.BeforeClass;
@@ -258,6 +262,60 @@ public static void setUp() throws ConfigurationException {
                                             // impacting other testcases
         }
 
+    }
+
+    /**
+     * The entry of an account can expire right after the request that exceeds the limit was counted. That request must
+     * be rejected as usual and must not leave the account locked, which would block all of its later requests.
+     */
+    @Test
+    public void entryExpiringWhileLimitIsExceededDoesNotBlockAccount() throws Exception {
+        final Cache cache = new Cache("expiring-entry-cache", 100, false, false, 60, 60);
+        CacheManager.create().addCache(cache);
+        final EhcacheLimitStore store = new EhcacheLimitStore();
+        store.setCache(cache);
+
+        LimitStore originalStore = s_limitService._store;
+        ExecutorService executor = Executors.newSingleThreadExecutor(runnable -> {
+            Thread thread = new Thread(runnable);
+            thread.setDaemon(true);
+            return thread;
+        });
+        try {
+            s_limitService._store = new LimitStore() {
+                @Override
+                public StoreEntry get(Long account) {
+                    StoreEntry entry = store.get(account);
+                    // the entry found here is gone for the next lookup
+                    cache.remove(account);
+                    return entry;
+                }
+
+                @Override
+                public StoreEntry create(Long account, int timeToLiveInSecs) {
+                    return store.create(account, timeToLiveInSecs);
+                }
+
+                @Override
+                public void resetCounters() {
+                    store.resetCounters();
+                }
+            };
+            s_limitService.setMaxAllowed(1);
+            s_limitService.setTimeToLive(60);
+
+            final User key = createFakeUser();
+            assertTrue("The first request should be allowed", isUnderLimit(key));
+            assertFalse("The second request should be rejected with a limit error", isUnderLimit(key));
+
+            // the lock belongs to the thread that took it, so only another thread would be blocked
+            assertTrue("A later request on another thread should be allowed",
+                    executor.submit(() -> isUnderLimit(key)).get(10, TimeUnit.SECONDS));
+        } finally {
+            s_limitService._store = originalStore;
+            executor.shutdownNow();
+            CacheManager.create().removeCache("expiring-entry-cache");
+        }
     }
 
 }

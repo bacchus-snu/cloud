@@ -66,7 +66,7 @@ public class ApiRateLimitServiceImpl extends AdapterBase implements APIChecker, 
      */
     private int maxAllowed = 30;
 
-    private LimitStore _store = null;
+    LimitStore _store = null;
 
     @Inject
     AccountService _accountService;
@@ -116,19 +116,11 @@ public class ApiRateLimitServiceImpl extends AdapterBase implements APIChecker, 
         ApiLimitResponse response = new ApiLimitResponse();
         response.setAccountId(caller.getUuid());
         response.setAccountName(caller.getAccountName());
-        StoreEntry entry = _store.get(caller.getId());
-        if (entry == null) {
-
-            /* Populate the entry, thus unlocking any underlying mutex */
-            entry = _store.create(caller.getId(), timeToLive);
-            response.setApiIssued(0);
-            response.setApiAllowed(maxAllowed);
-            response.setExpireAfter(timeToLive);
-        } else {
-            response.setApiIssued(entry.getCounter());
-            response.setApiAllowed(maxAllowed - entry.getCounter());
-            response.setExpireAfter(entry.getExpireDuration());
-        }
+        StoreEntry entry = getOrCreateEntry(caller.getId());
+        int issued = entry.getCounter();
+        response.setApiIssued(issued);
+        response.setApiAllowed(maxAllowed - issued);
+        response.setExpireAfter(entry.getExpireDuration());
 
         return response;
     }
@@ -150,16 +142,38 @@ public class ApiRateLimitServiceImpl extends AdapterBase implements APIChecker, 
         }
 
         for (int i = 0; i < apiNames.size(); i++) {
-            if (hasApiRateLimitBeenExceeded(user.getAccountId())) {
-                throwExceptionDueToApiRateLimitReached(user.getAccountId());
-            }
+            countRequest(user.getAccountId());
         }
         return apiNames;
     }
 
-    public void throwExceptionDueToApiRateLimitReached(Long accountId) throws RequestLimitException {
-        long expireAfter = _store.get(accountId).getExpireDuration();
-        String msg = String.format("The given user has reached his/her account api limit, please retry after [%s] ms.", expireAfter);
+    /**
+     * Returns the entry of the account, creating it if there is none or it has expired.
+     * When the store has no entry it keeps the account locked until one is created, so every lookup must go through here.
+     */
+    private StoreEntry getOrCreateEntry(Long accountId) {
+        StoreEntry entry = _store.get(accountId);
+        if (entry == null) {
+            entry = _store.create(accountId, timeToLive);
+        }
+        return entry;
+    }
+
+    /**
+     * Counts a request of the account. The entry is looked up only once, as it can expire at any time.
+     *
+     * @param accountId the id of the account making the request
+     * @throws RequestLimitException if the account has exceeded the API limit
+     */
+    private void countRequest(Long accountId) throws RequestLimitException {
+        StoreEntry entry = getOrCreateEntry(accountId);
+        int current = entry.incrementAndGet();
+        if (current <= maxAllowed) {
+            logger.trace("Account with id [{}] has current count [{}].", accountId, current);
+            return;
+        }
+
+        String msg = String.format("The given user has reached his/her account api limit, please retry after [%s] ms.", entry.getExpireDuration());
         logger.warn(msg);
         throw new RequestLimitException(msg);
     }
@@ -182,32 +196,7 @@ public class ApiRateLimitServiceImpl extends AdapterBase implements APIChecker, 
                     ReflectionToStringBuilderUtils.reflectOnlySelectedFields(account, "accountName", "uuid")));
             return true;
         }
-        if (hasApiRateLimitBeenExceeded(accountId)) {
-            throwExceptionDueToApiRateLimitReached(accountId);
-        }
-        return true;
-    }
-
-    /**
-     * Verifies if the API limit was exceeded by the account.
-     *
-     * @param accountId the id of the account to be verified
-     * @return if the API limit was exceeded by the account
-     */
-    public boolean hasApiRateLimitBeenExceeded(Long accountId) {
-        Account account = _accountService.getAccount(accountId);
-        StoreEntry entry = _store.get(accountId);
-
-        if (entry == null) {
-            entry = _store.create(account.getId(), timeToLive);
-        }
-
-        int current = entry.incrementAndGet();
-
-        if (current <= maxAllowed) {
-            logger.trace(String.format("Account %s has current count [%s].", ReflectionToStringBuilderUtils.reflectOnlySelectedFields(account, "uuid", "accountName"), current));
-            return false;
-        }
+        countRequest(accountId);
         return true;
     }
 
@@ -246,12 +235,7 @@ public class ApiRateLimitServiceImpl extends AdapterBase implements APIChecker, 
     }
 
     protected int getIssued(Long accountId) {
-        int ammount = 0;
-        StoreEntry entry = _store.get(accountId);
-        if (entry != null) {
-            ammount = entry.getCounter();
-        }
-        return ammount;
+        return getOrCreateEntry(accountId).getCounter();
     }
 
     @Override

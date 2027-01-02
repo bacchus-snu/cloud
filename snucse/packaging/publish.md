@@ -21,8 +21,8 @@ the management server exchange, the agents are updated first.
 The release, its Debian version and a kubectl for atrium:
 
 ```console
-$ tag=snucse-4.23.0.100-1
-$ v=4.23.0.100+snucse.1
+$ tag=snucse-4.23.0.101-1
+$ v=4.23.0.101+snucse.1
 $ k="kubectl --context bacchus-atrium -n bacchus-repo"
 ```
 
@@ -76,7 +76,7 @@ $ k="kubectl --context bacchus-atrium -n bacchus-repo"
    서버" in the same Vault entry.
 
    ```console
-   # v=4.23.0.100+snucse.1
+   # v=4.23.0.101+snucse.1
    # reprepro -b /srv/repos/debian includedeb trixie /deb/cloudstack-common_${v}_all.deb /deb/cloudstack-agent_${v}_all.deb
    # reprepro -b /srv/repos/debian list trixie cloudstack-agent
    # reprepro -b /srv/repos/debian list trixie cloudstack-common

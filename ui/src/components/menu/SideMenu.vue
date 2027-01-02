@@ -84,6 +84,8 @@ export default {
 
 <style lang="less" scoped>
 .sider {
+  // not top: the menu moves with the header while a banner scrolls away
+  transition-property: width, min-width, max-width, flex, background-color;
   box-shadow: 2px 0 6px rgba(0, 21, 41, .35);
   position: relative;
   z-index: 10;

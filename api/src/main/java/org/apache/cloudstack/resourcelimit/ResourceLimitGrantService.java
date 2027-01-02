@@ -36,9 +36,6 @@ import com.cloud.user.Account;
  */
 public interface ResourceLimitGrantService {
 
-    /** The API that decides requests; the accounts its role rules allow are the approvers. */
-    String APPROVE_API = "approveResourceLimitRequest";
-
     ConfigKey<Boolean> ExpiryRequired = new ConfigKey<>(ConfigKey.CATEGORY_ADVANCED, Boolean.class, "resource.request.expiry.required", "true",
             "Whether a resource limit request and its grant need an expiry date. When false, a grant without one never expires.", true,
             ConfigKey.Scope.Global);

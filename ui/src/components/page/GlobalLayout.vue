@@ -17,8 +17,10 @@
 
 <template>
   <div>
-    <announcement-banner />
-    <resource-limit-expiry-banner />
+    <div ref="banners" class="layout-banners">
+      <announcement-banner />
+      <resource-limit-expiry-banner />
+    </div>
     <instance-access-modal />
     <a-affix v-if="this.$store.getters.maintenanceInitiated" >
       <a-alert :message="$t('message.maintenance.initiated')" type="error" banner :showIcon="false" class="maintenanceHeader" />
@@ -27,7 +29,7 @@
       <a-alert :message="$t('message.shutdown.triggered')" type="error" banner :showIcon="false" class="shutdownHeader" />
     </a-affix>
     <a-layout class="layout" :class="[device]">
-      <a-affix style="z-index: 200" :offsetTop="this.$store.getters.maintenanceInitiated || this.$store.getters.shutdownTriggered ? 25 : 0">
+      <a-affix style="z-index: 200" :offsetTop="noticeHeight">
         <template v-if="isSideMenu()">
           <a-drawer
             v-if="isMobile()"
@@ -47,6 +49,7 @@
           </a-drawer>
           <side-menu
             v-else
+            :style="{ top: Math.max(bannersBottom, noticeHeight) + 'px' }"
             mode="inline"
             :menus="menus"
             :theme="navTheme"
@@ -90,7 +93,7 @@
         <!-- layout header -->
         <a-affix style="z-index: 100">
           <global-header
-            :style="this.$store.getters.maintenanceInitiated || this.$store.getters.shutdownTriggered ? 'margin-top: 25px;' : null"
+            :style="{ top: bannersBottom + 'px', marginTop: noticeHeight + 'px' }"
             :mode="layoutMode"
             :menus="menus"
             :theme="navTheme"
@@ -156,7 +159,9 @@ export default {
       collapsed: false,
       menus: [],
       showSetting: false,
-      showClear: false
+      showClear: false,
+      // where the banners above the layout end on the screen; 0 once they have scrolled away
+      bannersBottom: 0
     }
   },
   computed: {
@@ -171,6 +176,10 @@ export default {
     },
     allowSettingTheme () {
       return this.$config.allowSettingTheme
+    },
+    // the height of the notice of a maintenance or shutdown, which stays at the top of the screen
+    noticeHeight () {
+      return this.$store.getters.maintenanceInitiated || this.$store.getters.shutdownTriggered ? 25 : 0
     },
     contentPaddingLeft () {
       if (!this.fixSidebar || this.isMobile()) {
@@ -217,6 +226,10 @@ export default {
     }
   },
   mounted () {
+    this.bannersObserver = new ResizeObserver(this.onBannersResize)
+    this.bannersObserver.observe(this.$refs.banners)
+    window.addEventListener('scroll', this.placeBelowBanners)
+    this.placeBelowBanners()
     const layoutMode = this.$config.theme['@layout-mode'] || 'light'
     this.$store.dispatch('SetDarkMode', (layoutMode === 'dark'))
     if (layoutMode === 'dark') {
@@ -239,9 +252,20 @@ export default {
   },
   beforeUnmount () {
     document.body.classList.remove('dark')
+    this.bannersObserver.disconnect()
+    window.removeEventListener('scroll', this.placeBelowBanners)
   },
   methods: {
     ...mapActions(['setSidebar']),
+    // The header and the side menu are fixed, so they do not follow the banners by themselves.
+    placeBelowBanners () {
+      this.bannersBottom = Math.max(0, this.$refs.banners.getBoundingClientRect().bottom)
+    },
+    // An affix measures its place only on the events of the window, and the banners come and go without any.
+    onBannersResize () {
+      this.placeBelowBanners()
+      triggerWindowResizeEvent()
+    },
     toggle () {
       this.collapsed = !this.collapsed
       this.setSidebar(!this.collapsed)
@@ -338,10 +362,6 @@ export default {
   margin: 0px;
   width: 100vw;
   position: absolute;
-}
-
-.layout.ant-layout .sidemenu .ant-header-fixedHeader {
-  top: auto !important
 }
 
 </style>

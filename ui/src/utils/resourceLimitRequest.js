@@ -22,6 +22,10 @@ export { formatGib, memoryGibOf, memoryMibOf }
 export const APPROVE_API = 'approveResourceLimitRequest'
 export const CHANGED_EVENT = 'resource-limit-request-changed'
 export const STATES = ['Pending', 'Approved', 'Rejected', 'Cancelled', 'Expired', 'Revoked']
+/** What can happen to a request, as its journal names it. */
+export const KINDS = ['Ask', 'Direct', 'Approve', 'Reject', 'Revoke', 'GiveBack', 'Cancel', 'Expire', 'Remove']
+/** The states whose owner may ask for a change; an administrator changes a cancelled request too. */
+export const CHANGEABLE_STATES = ['Approved', 'Rejected', 'Expired', 'Revoked']
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -77,6 +81,25 @@ export function grantedValues (record) {
   return { cpu: record.approvedcpu, memory: record.approvedmemory, storage: record.approvedstorage, gpu: record.approvedgpu }
 }
 
+/** What the request grants now, or null: a grant past its expiry is over, also before the server has closed it. */
+export function inForceOf (record) {
+  const over = record.approvedexpiry && Date.parse(record.approvedexpiry) < Date.now()
+  return record.state === 'Approved' && !over ? grantedValues(record) : null
+}
+
+/**
+ * The GPU types that a request may name without an offering of them: those it grants. By the state that the server gives,
+ * as the server judges it, and not by the clock of the browser.
+ */
+export function grantedGpuTypes (record) {
+  return record.state === 'Approved' ? Object.keys(positiveGpus(record.approvedgpu)) : []
+}
+
+/** Whether a request waits for a decision: its first one, or that of the change that its owner asks for. */
+export function isWaiting (record) {
+  return record.state === 'Pending' || !!record.pendingchange
+}
+
 /** The calendar day (yyyy-MM-dd) of an instant in the given zone; an unknown zone falls back to UTC. */
 export function dayInZone (instant, timeZone) {
   const date = instant instanceof Date ? instant : new Date(instant)
@@ -123,6 +146,12 @@ export function expiryPolicy (features) {
   }
 }
 
+/** The day of an instant if a grant may end on it, or null. */
+export function openDay (policy, instant) {
+  const day = instant ? dayInZone(instant, policy.timezone) : null
+  return day !== null && day >= policy.minDay && (policy.maxDay === null || day <= policy.maxDay) ? day : null
+}
+
 /** Whether a day of the date picker (a dayjs value) lies outside the days a grant may end on. */
 export function outsideExpiryWindow (policy, current) {
   const day = current.format('YYYY-MM-DD')
@@ -158,10 +187,19 @@ export function requestParams (form) {
   return params
 }
 
-/** The parameters of approveResourceLimitRequest; every value is explicit, so the grant never depends on defaults. */
-export function approvalParams (id, form) {
+/** The parameters of createResourceLimitRequestChange: the whole of what is wanted from the request as it was shown. */
+export function changeParams (id, form, revision) {
+  return { id, revision, ...requestParams(form) }
+}
+
+/**
+ * The parameters of a decision that grants; every value is explicit, so the grant never depends on defaults.
+ * The revision is that of the request as it was shown, for the commands that take one.
+ */
+export function approvalParams (id, form, revision) {
   const params = {
     id,
+    ...(revision === undefined ? {} : { revision }),
     cpu: count(form.cpu),
     memory: memoryMibOf(form.memoryGib),
     storage: count(form.storage),
@@ -189,11 +227,126 @@ export function formValuesOf (values) {
   }
 }
 
-/** The values a renewal asks for: the grant's own, the requested ones when it never carried any. */
-export function renewalOf (record) {
+/**
+ * What the form of a change starts from: the change that waits, which it replaces, else the last grant, else what was
+ * asked. A GPU type that is no longer offered is left out unless it is in force. A new change needs a reason of its own.
+ */
+export function changeOf (record, gpuTypes, policy) {
+  const ask = record.pendingchange
   const given = grantedValues(record)
-  const values = given || requestedValues(record)
-  return { ...values, reason: record.reason }
+  const values = ask ? requestedValues(ask) : (given || requestedValues(record))
+  const end = ask ? ask.expiry : (given ? record.approvedexpiry : record.expiry)
+  const granted = grantedGpuTypes(record)
+  const gpu = {}
+  Object.keys(values.gpu || {})
+    .filter(type => !Array.isArray(gpuTypes) || gpuTypes.includes(type) || granted.includes(type))
+    .forEach(type => { gpu[type] = values.gpu[type] })
+  return {
+    ...values,
+    gpu,
+    reason: (ask && ask.reason) || '',
+    expiry: !end && !policy.required ? null : (openDay(policy, end) || policy.defaultDay)
+  }
+}
+
+const UNLIMITED = -1
+
+const known = (value) => value !== undefined && value !== null
+
+const largerOf = (a, b) => a < 0 || b < 0 ? UNLIMITED : Math.max(a, b)
+
+/**
+ * The account's quota if the request grants the values: per item the larger of them and of the quota without the request,
+ * where unlimited is larger than any number. An item that the baseline does not have stays out: the server counts
+ * nothing for a GPU type without an offering.
+ */
+export function quotaIfApproved (baseline, values) {
+  const quota = {}
+  for (const item of ['cpu', 'memory', 'storage']) {
+    if (known(baseline[item])) {
+      quota[item] = largerOf(Number(baseline[item]), Number(values[item]) || 0)
+    }
+  }
+  quota.gpu = {}
+  Object.keys(baseline.gpu || {}).forEach(type => {
+    quota.gpu[type] = largerOf(Number(baseline.gpu[type]), Number((values.gpu || {})[type]) || 0)
+  })
+  return quota
+}
+
+const step = (from, to) => {
+  const limited = known(from) && from >= 0 && to >= 0
+  return { from, to, difference: limited ? to - from : null, moves: from !== to }
+}
+
+/**
+ * Per item, what the values change: of the request, from what is in force by it, and of the account's quota, from the
+ * enforced limits; from a quota that is not known every value is a move. `account` is null where the server gives no quota for the item; `held` says that the quota
+ * stays as it is although the request moves, because something else gives more than the request would.
+ */
+export function quotaDifference ({ inForce, values, effective, baseline }) {
+  const now = effective || {}
+  const next = effective && baseline ? quotaIfApproved(baseline, values) : {}
+  const row = (key, pick, type) => {
+    const request = step(Number(pick(inForce || {})) || 0, Number(pick(values)) || 0)
+    const to = pick(next)
+    const account = known(to) ? step(pick(now), to) : null
+    const held = account !== null && known(account.from) && !account.moves && request.moves && (to < 0 || to > request.to)
+    return { key, ...(type ? { type } : {}), request, account, held }
+  }
+  const types = new Set([inForce, values, baseline].flatMap(quota => Object.keys((quota || {}).gpu || {})))
+  return [
+    ...['cpu', 'memory', 'storage'].map(item => row(item, quota => quota[item])),
+    ...[...types].sort().map(type => row('gpu', quota => (quota.gpu || {})[type], type))
+  ].filter(({ request, account }) => request.from || request.to || (account && (account.from || account.to)))
+}
+
+/** Whether the values or the day of expiry give less than what the request has in force. */
+export function lowers (record, values, expiry, timezone) {
+  const inForce = inForceOf(record)
+  if (!inForce) {
+    return false
+  }
+  const end = record.approvedexpiry ? dayInZone(record.approvedexpiry, timezone) : null
+  return quotaDifference({ inForce, values }).some(({ request }) => request.to < request.from) ||
+    (!!expiry && (end === null || expiry < end))
+}
+
+/** The quota as the limits of the account give it, in the form of the server's quota views, without what is unknown. */
+export function quotaOfLimits ({ cpu, memory, storage, gpu }) {
+  const quota = { gpu: {} }
+  Object.entries({ cpu, memory, storage }).filter(([, max]) => known(max)).forEach(([item, max]) => { quota[item] = max })
+  gpu.filter(({ max }) => known(max)).forEach(({ type, max }) => { quota.gpu[type] = max })
+  return quota
+}
+
+/**
+ * Why the server would refuse a change to the values and the day: `all.zero`, `nothing.differs` from what is in force, or
+ * null. The request is null for a new one.
+ */
+export function unsendableOf ({ request, values, expiry, expiryRequired, timezone }) {
+  const inForce = request && inForceOf(request)
+  const items = quotaDifference({ inForce, values }).map(item => item.request)
+  if (items.every(({ to }) => to === 0)) {
+    return 'all.zero'
+  }
+  if (!inForce || items.some(({ moves }) => moves) || (expiryRequired && !expiry)) {
+    return null
+  }
+  const end = request.approvedexpiry ? dayInZone(request.approvedexpiry, timezone) : null
+  return end === (expiry || null) ? 'nothing.differs' : null
+}
+
+/**
+ * Whether a request is no longer as it was shown. The passing of its expiry is no move: the day was on what was shown, and
+ * the server takes the revision before it.
+ */
+export function hasMoved (shown, entry) {
+  if (!entry) {
+    return true
+  }
+  const onlyExpired = entry.revision === shown.revision + 1 && entry.state === 'Expired' && (entry.lastchange || {}).kind === 'Expire'
+  return entry.revision !== shown.revision && !onlyExpired
 }
 
 /**
@@ -203,14 +356,14 @@ export function renewalOf (record) {
  */
 export function effectiveQuota (limits, gpuTypes) {
   const rows = limits || []
-  const known = Array.isArray(gpuTypes)
-  const types = known ? gpuTypes : []
+  const typesKnown = Array.isArray(gpuTypes)
+  const types = typesKnown ? gpuTypes : []
   const row = (name, tag) => rows.find(limit => limit.resourcetypename === name && (tag ? limit.tag === tag : !limit.tag))
   const valueOf = (limit) => limit ? (limit.max === undefined || limit.max === null ? -1 : Number(limit.max)) : null
   const taggedCpu = rows.filter(limit => limit.resourcetypename === 'cpu' && limit.tag)
   const plainTags = [...new Set(taggedCpu.map(limit => limit.tag).filter(tag => !types.includes(tag)))]
   const withoutGpu = (name) => {
-    if (!known) {
+    if (!typesKnown) {
       return null
     }
     if (plainTags.length === 0) {

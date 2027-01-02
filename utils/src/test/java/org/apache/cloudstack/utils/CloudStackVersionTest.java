@@ -37,7 +37,8 @@ public final class CloudStackVersionTest {
         "1.2.3.4, 1.2.3.4",
         "1.2.3-12, 1.2.3",
         "1.2.3.4-14, 1.2.3.4",
-        "4.23.0.100, 4.23.0.100"
+        "4.23.0.100, 4.23.0.100",
+        "4.23.0.101, 4.23.0.101"
     })
     public void testValidParse(final String inputValue, final String expectedVersion) {
         final CloudStackVersion version = CloudStackVersion.parse(inputValue);
@@ -151,7 +152,9 @@ public final class CloudStackVersionTest {
         "1.2.3.4-10, 1.0.0",
         "4.23.0.100, 4.23.0.0",
         "4.23.0.100, 4.23.0.20",
-        "4.23.1.0, 4.23.0.100"
+        "4.23.1.0, 4.23.0.100",
+        "4.23.0.101, 4.23.0.100",
+        "4.23.1.0, 4.23.0.101"
     })
     public void testGreaterThanAndLessThanCompareTo(final String value, final String thatValue) {
 

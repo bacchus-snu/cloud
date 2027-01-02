@@ -48,9 +48,9 @@
         <template #extra>
           <a-button
             type="primary"
-            :disabled="hasPending || showForm"
+            :disabled="hasPending || (showForm && changing === null)"
             :title="hasPending ? $t('message.resource.limit.request.pending.exists') : ''"
-            @click="openForm(null)">
+            @click="openForm(null, null)">
             <template #icon><plus-outlined /></template>
             {{ $t('label.resource.limit.request.new') }}
           </a-button>
@@ -60,8 +60,11 @@
           :key="formKey"
           :gpuTypes="gpuTypes || []"
           :prefill="prefill"
+          :request="changing"
+          :quota="quota"
           style="margin-bottom: 16px"
           @done="onFormDone"
+          @refused="onFormRefused"
           @cancel="showForm = false" />
         <request-table
           class="request-list"
@@ -79,7 +82,9 @@
 import { getAPI, postAPI } from '@/api'
 import Breadcrumb from '@/components/widgets/Breadcrumb'
 import eventBus from '@/config/eventBus'
-import { CHANGED_EVENT, quotaGpuTypes, renewalOf, requestsAllowed } from '@/utils/resourceLimitRequest'
+import {
+  CHANGEABLE_STATES, CHANGED_EVENT, changeOf, effectiveQuota, expiryPolicy, hasMoved, quotaGpuTypes, quotaOfLimits, requestsAllowed
+} from '@/utils/resourceLimitRequest'
 import EffectiveQuota from '@/views/resourcerequest/EffectiveQuota'
 import RequestForm from '@/views/resourcerequest/RequestForm'
 import RequestTable from '@/views/resourcerequest/RequestTable'
@@ -99,7 +104,10 @@ export default {
       limits: [],
       showForm: false,
       formKey: 0,
-      prefill: null
+      prefill: null,
+      changing: null,
+      // counts the forms asked for, so that the answer for an earlier one is told from that for the latest
+      opened: 0
     }
   },
   computed: {
@@ -111,6 +119,15 @@ export default {
     },
     gpuTypesUnavailable () {
       return this.gpuTypes === null
+    },
+    quota () {
+      return quotaOfLimits(effectiveQuota(this.limits, this.gpuTypes))
+    },
+    changeAllowed () {
+      return 'createResourceLimitRequestChange' in this.$store.getters.apis
+    },
+    withdrawAllowed () {
+      return 'cancelResourceLimitRequestChange' in this.$store.getters.apis
     },
     hasPending () {
       return this.requests.some(request => request.state === 'Pending')
@@ -125,9 +142,9 @@ export default {
     }
   },
   watch: {
-    '$route.query.renew' (id) {
+    '$route.query.change' (id) {
       if (id && !this.loading) {
-        this.openRenewalFromRoute()
+        this.openChangeFromRoute()
       }
     }
   },
@@ -141,14 +158,14 @@ export default {
       this.requests = requests
       this.limits = limits
       this.loading = false
-      this.openRenewalFromRoute()
+      this.openChangeFromRoute()
     },
     listRequests () {
-      return getAPI('listResourceLimitRequests', {}).then(json => {
+      return getAPI('listResourceLimitRequests', { quotaviews: true }).then(json => {
         return json.listresourcelimitrequestsresponse.resourcelimitrequest || []
       }).catch(error => {
         this.$notifyError(error)
-        return []
+        return this.requests
       })
     },
     listLimits () {
@@ -163,45 +180,102 @@ export default {
       })
     },
     actionsFor (record) {
-      const renew = {
-        name: 'renew',
-        primary: true,
-        disabled: this.hasPending,
-        title: this.hasPending ? this.$t('message.resource.limit.request.pending.exists') : ''
+      const actions = []
+      if (this.takesChange(record)) {
+        actions.push({ name: 'change', primary: true })
       }
-      switch (record.state) {
-        case 'Pending':
-          return [{ name: 'cancel', danger: true }]
-        case 'Approved':
-          return [renew, { name: 'giveup', danger: true }]
-        case 'Expired':
-          return [renew]
+      if (record.pendingchange && this.withdrawAllowed) {
+        actions.push({ name: 'withdraw' })
       }
-      return []
+      if (record.state === 'Pending') {
+        actions.push({ name: 'cancel', danger: true })
+      } else if (record.state === 'Approved') {
+        actions.push({ name: 'giveup', danger: true })
+      }
+      return actions
+    },
+    takesChange (record) {
+      return this.changeAllowed && CHANGEABLE_STATES.includes(record.state)
     },
     onAction ({ name, record }) {
-      if (name === 'renew') {
-        this.openForm(renewalOf(record))
+      if (name === 'change') {
+        this.openChange(record.id)
         return
       }
+      const title = name === 'giveup' && record.pendingchange ? 'giveup.waiting' : name
       this.$confirm({
-        title: this.$t(name === 'cancel' ? 'message.resource.limit.request.confirm.cancel' : 'message.resource.limit.request.confirm.giveup'),
+        title: this.$t('message.resource.limit.request.confirm.' + title),
         okText: this.$t('label.ok'),
         cancelText: this.$t('label.cancel'),
-        onOk: () => this.cancelRequest(record)
+        onOk: () => name === 'withdraw' ? this.withdrawChange(record) : this.cancelRequest(record)
       })
     },
     cancelRequest (record) {
-      return postAPI('cancelResourceLimitRequest', { id: record.id }).then(() => {
-        this.$message.success(this.$t('message.resource.limit.request.cancelled'))
+      return this.settle(record, postAPI('cancelResourceLimitRequest', { id: record.id }), 'message.resource.limit.request.cancelled')
+    },
+    withdrawChange (record) {
+      return this.settle(record, postAPI('cancelResourceLimitRequestChange', { id: record.pendingchange.id }), 'message.resource.limit.request.change.cancelled')
+    },
+    // A refusal may mean that the request was decided meanwhile, which the request itself then says.
+    settle (record, call, done) {
+      return call.then(() => {
+        this.$message.success(this.$t(done))
         eventBus.emit(CHANGED_EVENT)
         return this.fetchData()
-      }).catch(error => {
-        this.$notifyError(error)
+      }, async error => {
+        await Promise.all([this.judge(record, error), this.fetchData()])
       })
     },
-    openForm (prefill) {
+    // Says why the server refused: our own message when the request has moved, which makes what was refused pointless,
+    // and that of the server otherwise. The entry is null when it cannot be read.
+    async judge (shown, refusal) {
+      let entry
+      try {
+        entry = await this.fetchEntry(shown.id)
+      } catch (error) {
+        this.$notifyError(refusal)
+        this.$notifyError(error)
+        return { entry: null, moved: false }
+      }
+      const moved = hasMoved(shown, entry)
+      if (moved) {
+        this.sayMoved()
+      } else {
+        this.$notifyError(refusal)
+      }
+      return { entry, moved }
+    },
+    sayMoved () {
+      this.$message.warning(this.$t('message.resource.limit.request.moved'))
+      eventBus.emit(CHANGED_EVENT)
+    },
+    // Asked by its ID, an entry comes as it is now, with the quota views.
+    fetchEntry (id) {
+      return getAPI('listResourceLimitRequests', { id }).then(json => {
+        return (json.listresourcelimitrequestsresponse.resourcelimitrequest || [])[0]
+      })
+    },
+    openChange (id) {
+      const opened = ++this.opened
+      return this.fetchEntry(id).then(entry => {
+        if (opened !== this.opened) {
+          return
+        }
+        if (!entry || !this.takesChange(entry)) {
+          this.sayMoved()
+          return this.fetchData()
+        }
+        this.openForm(changeOf(entry, this.gpuTypes, expiryPolicy(this.$store.getters.features)), entry)
+      }).catch(error => {
+        if (opened === this.opened) {
+          this.$notifyError(error)
+        }
+      })
+    },
+    openForm (prefill, changing) {
+      this.opened++
       this.prefill = prefill
+      this.changing = changing
       this.formKey++
       this.showForm = true
     },
@@ -209,21 +283,34 @@ export default {
       this.showForm = false
       this.fetchData()
     },
-    openRenewalFromRoute () {
-      const id = this.$route.query.renew
+    // A change that is refused for its input keeps the form; one of a request that moved needs another look.
+    async onFormRefused (refusal) {
+      const shown = this.changing
+      if (shown === null) {
+        this.$notifyError(refusal)
+        return
+      }
+      this.fetchData()
+      const { entry, moved } = await this.judge(shown, refusal)
+      if (entry === null || !this.showForm || this.changing !== shown) {
+        return
+      }
+      if (moved) {
+        this.showForm = false
+      } else {
+        this.changing = { ...entry, revision: shown.revision }
+      }
+    },
+    openChangeFromRoute () {
+      const id = this.$route.query.change
       if (!id) {
         return
       }
       this.$router.replace({ path: this.$route.path })
-      const grant = this.requests.find(request => request.id === id)
-      if (!grant || !['Approved', 'Expired'].includes(grant.state)) {
-        return
+      const request = this.requests.find(request => request.id === id)
+      if (request && this.takesChange(request)) {
+        this.openChange(id)
       }
-      if (this.hasPending) {
-        this.$message.info(this.$t('message.resource.limit.request.pending.exists'))
-        return
-      }
-      this.openForm(renewalOf(grant))
     }
   }
 }

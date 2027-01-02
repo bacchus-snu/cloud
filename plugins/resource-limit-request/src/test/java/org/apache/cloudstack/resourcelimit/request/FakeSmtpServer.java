@@ -101,7 +101,8 @@ final class FakeSmtpServer implements AutoCloseable {
                 reply(out, "354 End data with <CR><LF>.<CR><LF>");
                 StringBuilder data = new StringBuilder();
                 while ((line = in.readLine()) != null && !line.equals(".")) {
-                    data.append(line).append('\n');
+                    // the sender doubles a dot that begins a line
+                    data.append(line.startsWith(".") ? line.substring(1) : line).append('\n');
                 }
                 messages.add(new Message(sender, new ArrayList<>(recipients), data.toString()));
                 recipients.clear();

@@ -93,7 +93,7 @@ export default {
       }
       this.count = 0
     },
-    // No account decides its own request, so the account's own pending one (it has at most one) is not counted.
+    // No account decides its own requests, so those of the caller's account that wait are not counted.
     fetchCount () {
       if (!this.enabled) {
         return Promise.resolve()
@@ -102,10 +102,10 @@ export default {
         const response = json.listresourcelimitrequestsresponse || {}
         return response.count || (response.resourcelimitrequest || []).length
       }
-      const pending = { state: 'Pending', page: 1, pagesize: 1 }
+      const waiting = { waiting: true, page: 1, pagesize: 1 }
       return Promise.all([
-        getAPI('listResourceLimitRequests', { ...pending, listall: true }),
-        requestsAllowed(this.$store.getters.features) ? getAPI('listResourceLimitRequests', pending) : Promise.resolve(null)
+        getAPI('listResourceLimitRequests', { ...waiting, listall: true }),
+        requestsAllowed(this.$store.getters.features) ? getAPI('listResourceLimitRequests', waiting) : Promise.resolve(null)
       ]).then(([everyone, own]) => {
         this.count = Math.max(0, total(everyone) - (own ? total(own) : 0))
       }).catch(() => {})

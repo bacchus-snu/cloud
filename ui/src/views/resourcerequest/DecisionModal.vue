@@ -24,9 +24,10 @@
     :cancelText="$t('label.cancel')"
     :confirmLoading="loading"
     :maskClosable="false"
+    :zIndex="1001"
     @ok="submit"
     @cancel="$emit('cancel')">
-    <p v-if="kind === 'revoke'">{{ $t('message.resource.limit.request.confirm.revoke') }}</p>
+    <p v-if="kind === 'revoke'">{{ $t('message.resource.limit.request.confirm.' + (request && request.pendingchange ? 'revoke.waiting' : 'revoke')) }}</p>
     <div>{{ $t('label.reason') }}</div>
     <!-- not lazy: a lazy textarea leaves the model behind the screen while a syllable is composed, and the re-render
          of its autoSize then writes the model back, which broke Korean syllables typed quickly on a phone -->
@@ -39,10 +40,7 @@ import { postAPI } from '@/api'
 import eventBus from '@/config/eventBus'
 import { CHANGED_EVENT } from '@/utils/resourceLimitRequest'
 
-const COMMANDS = {
-  reject: 'rejectResourceLimitRequest',
-  revoke: 'revokeResourceLimitRequest'
-}
+const KINDS = ['reject', 'revoke']
 
 export default {
   name: 'DecisionModal',
@@ -54,10 +52,10 @@ export default {
     kind: {
       type: String,
       default: 'reject',
-      validator: kind => kind in COMMANDS
+      validator: kind => KINDS.includes(kind)
     }
   },
-  emits: ['done', 'cancel'],
+  emits: ['done', 'cancel', 'refused'],
   data () {
     return {
       loading: false,
@@ -66,31 +64,53 @@ export default {
   },
   computed: {
     title () {
-      return this.request ? this.$t('label.resource.limit.request.' + this.kind) + ' — ' + this.request.account : ''
+      if (!this.request) {
+        return ''
+      }
+      const title = this.rejectsChange ? this.$t('label.resource.limit.request.reject.change') : this.$t('label.resource.limit.request.' + this.kind)
+      return title + ' — ' + this.request.account
+    },
+    rejectsChange () {
+      return this.kind === 'reject' && !!this.request && !!this.request.pendingchange
+    },
+    done () {
+      if (this.rejectsChange) {
+        return 'message.resource.limit.request.change.rejected'
+      }
+      return this.kind === 'reject' ? 'message.resource.limit.request.rejected' : 'message.resource.limit.request.revoked'
     }
   },
   watch: {
-    request () {
-      this.reason = ''
+    // The same request read again keeps what was typed.
+    request (request, before) {
+      if (!request || !before || request.id !== before.id) {
+        this.reason = ''
+      }
     }
   },
   methods: {
     submit () {
       this.loading = true
-      const params = { id: this.request.id }
-      const reason = this.reason.trim()
-      if (reason) {
-        params.reason = reason
-      }
-      return postAPI(COMMANDS[this.kind], params).then(() => {
-        this.$message.success(this.$t('message.resource.limit.request.' + (this.kind === 'reject' ? 'rejected' : 'revoked')))
+      const done = this.done
+      return this.decide().then(() => {
+        this.$message.success(this.$t(done))
         eventBus.emit(CHANGED_EVENT)
         this.$emit('done')
       }).catch(error => {
-        this.$notifyError(error)
+        this.$emit('refused', error)
       }).finally(() => {
         this.loading = false
       })
+    },
+    decide () {
+      const { id, revision, pendingchange } = this.request
+      const reason = this.reason.trim() ? { reason: this.reason.trim() } : {}
+      if (this.rejectsChange) {
+        return postAPI('rejectResourceLimitRequestChange', { id: pendingchange.id, revision, ...reason })
+      }
+      return this.kind === 'reject'
+        ? postAPI('rejectResourceLimitRequest', { id, ...reason })
+        : postAPI('revokeResourceLimitRequest', { id, revision, ...reason })
     }
   }
 }

@@ -44,7 +44,7 @@ const openRequests = (count, listed = count) => ({
   }
 })
 
-// Everyone's pending requests are asked with listall, the caller's own without it.
+// What waits for everyone is asked with listall, the caller's own without it.
 const answers = (all, own = 0) => (command, params) => Promise.resolve(openRequests(params.listall ? all : own))
 
 const i18n = common.createMockI18n('en', { en: messages })
@@ -79,7 +79,8 @@ describe('Components > Header > PendingRequestBadge.vue', () => {
     const wrapper = factory(mockData.approverApis)
     await flushPromises()
 
-    expect(getAPI).toHaveBeenCalledWith('listResourceLimitRequests', expect.objectContaining({ state: 'Pending', listall: true }))
+    expect(getAPI).toHaveBeenCalledWith('listResourceLimitRequests', expect.objectContaining({ waiting: true, listall: true }))
+    expect(getAPI).toHaveBeenCalledWith('listResourceLimitRequests', expect.not.objectContaining({ state: expect.anything() }))
     expect(wrapper.find('.ant-badge-count').attributes('title')).toBe('3')
     wrapper.unmount()
   })
@@ -94,13 +95,14 @@ describe('Components > Header > PendingRequestBadge.vue', () => {
     wrapper.unmount()
   })
 
-  it('leaves out the approver\'s own pending request, which another approver decides', async () => {
-    getAPI.mockImplementation(answers(3, 1))
+  it('leaves out the approver\'s own requests, which another approver decides, however many of them wait', async () => {
+    getAPI.mockImplementation(answers(5, 3))
 
     const wrapper = factory(mockData.approverApis)
     await flushPromises()
 
     expect(getAPI).toHaveBeenCalledWith('listResourceLimitRequests', expect.not.objectContaining({ listall: true }))
+    expect(getAPI.mock.calls.every(([command, params]) => params.waiting === true && !('quotaviews' in params))).toBe(true)
     expect(wrapper.find('.ant-badge-count').attributes('title')).toBe('2')
     wrapper.unmount()
   })

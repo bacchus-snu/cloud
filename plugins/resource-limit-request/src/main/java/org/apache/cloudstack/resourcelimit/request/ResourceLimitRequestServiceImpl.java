@@ -17,17 +17,21 @@
 
 package org.apache.cloudstack.resourcelimit.request;
 
-import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -36,6 +40,11 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import javax.inject.Inject;
@@ -51,14 +60,24 @@ import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
 import org.apache.cloudstack.framework.messagebus.MessageBus;
 import org.apache.cloudstack.managed.context.ManagedContextRunnable;
 import org.apache.cloudstack.resourcelimit.ResourceLimitGrantService;
+import org.apache.cloudstack.resourcelimit.request.api.command.AmendResourceLimitRequestCmd;
+import org.apache.cloudstack.resourcelimit.request.api.command.ApproveResourceLimitRequestChangeCmd;
 import org.apache.cloudstack.resourcelimit.request.api.command.ApproveResourceLimitRequestCmd;
+import org.apache.cloudstack.resourcelimit.request.api.command.CancelResourceLimitRequestChangeCmd;
 import org.apache.cloudstack.resourcelimit.request.api.command.CancelResourceLimitRequestCmd;
+import org.apache.cloudstack.resourcelimit.request.api.command.CreateResourceLimitRequestChangeCmd;
 import org.apache.cloudstack.resourcelimit.request.api.command.CreateResourceLimitRequestCmd;
+import org.apache.cloudstack.resourcelimit.request.api.command.ListResourceLimitRequestChangesCmd;
 import org.apache.cloudstack.resourcelimit.request.api.command.ListResourceLimitRequestsCmd;
+import org.apache.cloudstack.resourcelimit.request.api.command.RejectResourceLimitRequestChangeCmd;
 import org.apache.cloudstack.resourcelimit.request.api.command.RejectResourceLimitRequestCmd;
 import org.apache.cloudstack.resourcelimit.request.api.command.RevokeResourceLimitRequestCmd;
+import org.apache.cloudstack.resourcelimit.request.api.response.ResourceLimitQuotaResponse;
+import org.apache.cloudstack.resourcelimit.request.api.response.ResourceLimitRequestChangeResponse;
 import org.apache.cloudstack.resourcelimit.request.api.response.ResourceLimitRequestResponse;
+import org.apache.cloudstack.resourcelimit.request.dao.ResourceLimitRequestChangeDao;
 import org.apache.cloudstack.resourcelimit.request.dao.ResourceLimitRequestDao;
+import org.apache.cloudstack.resourcelimit.request.vo.ResourceLimitRequestChangeVO;
 import org.apache.cloudstack.resourcelimit.request.vo.ResourceLimitRequestVO;
 import org.apache.cloudstack.utils.mailing.MailAddress;
 import org.apache.cloudstack.utils.mailing.SMTPMailProperties;
@@ -111,6 +130,10 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
     private static final String MAIL_NAME = "SNUCSE Cloud";
     private static final String MAIL_LINK = "https://cloud.snucse.org";
     private static final String MAIL_CONTACT = "contact@bacchus.snucse.org";
+    private static final String OVER_QUOTA = "남은 쿼터를 넘는 인스턴스는 정지된 뒤 다시 시작할 수 없습니다.";
+    private static final String OVER_QUOTA_ENGLISH = "Instances over the remaining quota cannot start again once they stop.";
+    private static final String OVER_PRESENT_QUOTA = "지금 쿼터를 넘는 인스턴스는 정지된 뒤 다시 시작할 수 없습니다.";
+    private static final String OVER_PRESENT_QUOTA_ENGLISH = "Instances above the present quota cannot start again once they stop.";
     private static final String MAIL_TIMEOUT_MILLIS = "30000";
     private static final long DAY_MILLIS = TimeUnit.DAYS.toMillis(1);
     private static final long FIRST_SWEEP_DELAY_SECONDS = 60;
@@ -120,6 +143,8 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
 
     @Inject
     ResourceLimitRequestDao requestDao;
+    @Inject
+    ResourceLimitRequestChangeDao changeDao;
     @Inject
     AccountManager accountManager;
     @Inject
@@ -164,6 +189,14 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
         long memoryMib;
         long storageGib;
         final Map<String, Long> gpus = new TreeMap<>();
+
+        /** Raises each item to the value where that is larger; a GPU type that the quota does not have counts nothing. */
+        void raiseTo(Values values) {
+            cpu = larger(cpu, values.cpu);
+            memoryMib = larger(memoryMib, values.memoryMib);
+            storageGib = larger(storageGib, values.storageGib);
+            gpus.replaceAll((type, count) -> larger(count, values.gpus.getOrDefault(type, 0L)));
+        }
     }
 
     /** The account defaults, read when a recompute runs. */
@@ -195,6 +228,94 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
         @Override
         public String toString() {
             return String.format("%s%s=%d", type, tag == null ? "" : "/" + tag, value);
+        }
+    }
+
+    /** What is asked for or granted: the values of a request and the end of the grant, null for none. */
+    static final class Values {
+        final long cpu;
+        final long memoryMib;
+        final long storageGib;
+        final Map<String, Long> gpus;
+        final Date expiry;
+
+        Values(long cpu, long memoryMib, long storageGib, Map<String, Long> gpus, Date expiry) {
+            this.cpu = cpu;
+            this.memoryMib = memoryMib;
+            this.storageGib = storageGib;
+            this.gpus = gpus;
+            this.expiry = expiry;
+        }
+
+        boolean allZero() {
+            return cpu == 0 && memoryMib == 0 && storageGib == 0 && gpus.values().stream().allMatch(count -> count == 0);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (!(other instanceof Values)) {
+                return false;
+            }
+            Values that = (Values)other;
+            return cpu == that.cpu && memoryMib == that.memoryMib && storageGib == that.storageGib && gpus.equals(that.gpus)
+                    && Objects.equals(expiry, that.expiry);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(cpu, memoryMib, storageGib, gpus, expiry);
+        }
+    }
+
+    /** What an account is told of by mail after a decision. */
+    enum Notice {
+        APPROVED, REJECTED, REVOKED, CHANGE_APPROVED, CHANGE_REJECTED, AMENDED
+    }
+
+    /** The text of a notice around the quota and the comment. */
+    static final class NoticeText {
+        final String subject;
+        final String opening;
+        final String next;
+        final String english;
+
+        NoticeText(String subject, String opening, String next, String english) {
+            this.subject = subject;
+            this.opening = opening;
+            this.next = next;
+            this.english = english;
+        }
+    }
+
+    /** What a transition needs of the request before it is looked at. */
+    private static final class Needs {
+        static final Needs NOTHING = new Needs(false, false, null);
+
+        final boolean followsGrants;
+        final boolean revision;
+        final Long seen;
+
+        /**
+         * @param followsGrants whether the transition grants something, which needs an account whose limits follow its grants
+         * @param revision whether the revision that was shown must be given; one that is given must hold in any case
+         */
+        Needs(boolean followsGrants, boolean revision, Long seen) {
+            this.followsGrants = followsGrants;
+            this.revision = revision;
+            this.seen = seen;
+        }
+    }
+
+    /** What a transition did: what it returns, and the event it is recorded as. */
+    private static final class Outcome<T> {
+        final T result;
+        final String event;
+        final String description;
+
+        Outcome(T result, String event, String description) {
+            this.result = result;
+            this.event = event;
+            this.description = description;
         }
     }
 
@@ -252,6 +373,12 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
         commands.add(ApproveResourceLimitRequestCmd.class);
         commands.add(RejectResourceLimitRequestCmd.class);
         commands.add(RevokeResourceLimitRequestCmd.class);
+        commands.add(CreateResourceLimitRequestChangeCmd.class);
+        commands.add(CancelResourceLimitRequestChangeCmd.class);
+        commands.add(ApproveResourceLimitRequestChangeCmd.class);
+        commands.add(RejectResourceLimitRequestChangeCmd.class);
+        commands.add(AmendResourceLimitRequestCmd.class);
+        commands.add(ListResourceLimitRequestChangesCmd.class);
         return commands;
     }
 
@@ -286,10 +413,10 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
         if (cpu + memory + storage + gpus.values().stream().mapToLong(Long::longValue).sum() == 0) {
             throw new InvalidParameterValueException("A resource limit request asks for at least one of cpu, memory, storage and gpu");
         }
-        Date expiry = expiryOf(cmd.getExpiry());
         String reason = StringUtils.trimToNull(cmd.getReason());
-        ResourceLimitRequestVO request = inTransaction(status -> {
+        return inTransaction(status -> {
             lockAccount(owner.getId());
+            Date expiry = expiryOf(cmd.getExpiry(), now());
             List<ResourceLimitRequestVO> pending = requestDao.listByAccountAndStates(owner.getId(), ResourceLimitRequestVO.State.Pending);
             if (!pending.isEmpty()) {
                 throw new InvalidParameterValueException(String.format("Account %s already has the pending resource limit request %s; cancel it or wait "
@@ -301,27 +428,181 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
                     created.getUuid(), describe(cpu, memory, storage, gpus, expiry)));
             return created;
         });
-        notifyAfterCommit("Mailing the approvers of " + request, () -> mailApprovers(request, owner));
-        return request;
     }
 
     @Override
     public ListResponse<ResourceLimitRequestResponse> listRequests(ListResourceLimitRequestsCmd cmd) {
-        Account caller = CallContext.current().getCallingAccount();
         List<Long> permittedAccounts = new ArrayList<>();
-        Ternary<Long, Boolean, ListProjectResourcesCriteria> scope = new Ternary<>(cmd.getDomainId(), cmd.isRecursive(), null);
-        accountManager.buildACLSearchParameters(caller, cmd.getId(), cmd.getAccountName(), null, permittedAccounts, scope, cmd.listAll(), false);
-        if (permittedAccounts.isEmpty() && scope.first() == null && caller.getType() != Account.Type.ADMIN) {
-            scope.first(caller.getDomainId());
-            scope.second(true);
+        Ternary<Long, Boolean, ListProjectResourcesCriteria> scope = listScope(cmd.getId(), cmd.getAccountName(), cmd.getDomainId(), cmd.isRecursive(),
+                cmd.listAll(), permittedAccounts);
+        boolean byId = cmd.getId() != null;
+        if (cmd.isWaiting()) {
+            Map<Long, ResourceLimitRequestChangeVO> asks = changeDao.listPendingAsks().stream()
+                    .collect(Collectors.toMap(ResourceLimitRequestChangeVO::getRequestId, ask -> ask, (first, second) -> first));
+            List<ResourceLimitRequestVO> waiting = requestDao.searchWaiting(cmd.getId(), cmd.getState(), permittedAccounts, scope.first(),
+                    Boolean.TRUE.equals(scope.second()), asks.keySet()).stream()
+                    .filter(request -> request.getState() == ResourceLimitRequestVO.State.Pending || isDecidable(asks.get(request.getId()), request))
+                    .sorted(Comparator.comparing((ResourceLimitRequestVO request) -> request.getState() == ResourceLimitRequestVO.State.Pending
+                            ? request.getCreated() : asks.get(request.getId()).getCreated()).thenComparing(ResourceLimitRequestVO::getId))
+                    .collect(Collectors.toList());
+            return entries(page(waiting, cmd.getStartIndex(), cmd.getPageSizeVal()), waiting.size(), byId, cmd.isQuotaViews());
         }
         Filter filter = new Filter(ResourceLimitRequestVO.class, "created", false, cmd.getStartIndex(), cmd.getPageSizeVal());
         filter.addOrderBy(ResourceLimitRequestVO.class, "id", false);
         Pair<List<ResourceLimitRequestVO>, Integer> found = requestDao.search(cmd.getId(), cmd.getState(), permittedAccounts, scope.first(),
                 Boolean.TRUE.equals(scope.second()), filter);
+        return entries(found.first(), found.second(), byId, cmd.isQuotaViews());
+    }
+
+    /** Which requests the caller may see: fills the permitted accounts, and returns the domain and whether its subdomains count. */
+    private Ternary<Long, Boolean, ListProjectResourcesCriteria> listScope(Long id, String accountName, Long domainId, boolean recursive, boolean listAll,
+            List<Long> permittedAccounts) {
+        Account caller = CallContext.current().getCallingAccount();
+        Ternary<Long, Boolean, ListProjectResourcesCriteria> scope = new Ternary<>(domainId, recursive, null);
+        accountManager.buildACLSearchParameters(caller, id, accountName, null, permittedAccounts, scope, listAll, false);
+        if (permittedAccounts.isEmpty() && scope.first() == null && caller.getType() != Account.Type.ADMIN) {
+            scope.first(caller.getDomainId());
+            scope.second(true);
+        }
+        return scope;
+    }
+
+    private static <T> List<T> page(List<T> all, Long start, Long size) {
+        if (start == null || size == null) {
+            return all;
+        }
+        int from = (int)Math.min(start, all.size());
+        return all.subList(from, (int)Math.min(from + size, all.size()));
+    }
+
+    private ListResponse<ResourceLimitRequestResponse> entries(List<ResourceLimitRequestVO> requests, int count, boolean byId, boolean quotaViews) {
+        Answer answer = new Answer(requests);
+        List<ResourceLimitRequestResponse> entries = new ArrayList<>();
+        for (ResourceLimitRequestVO request : requests) {
+            ResourceLimitRequestResponse entry = createResponse(request, answer);
+            boolean waits = request.getState() == ResourceLimitRequestVO.State.Pending || entry.getPendingChange() != null;
+            if (byId || quotaViews && waits) {
+                AccountQuota quota = answer.quotaOf(request.getAccountId());
+                if (quota != null) {
+                    entry.setEffective(quota.effective);
+                    entry.setBaseline(quota.baselineOf(request));
+                }
+            }
+            entries.add(entry);
+        }
         ListResponse<ResourceLimitRequestResponse> response = new ListResponse<>();
-        response.setResponses(found.first().stream().map(this::createResponse).collect(Collectors.toList()), found.second());
+        response.setResponses(entries, count);
         return response;
+    }
+
+    @Override
+    public ListResponse<ResourceLimitRequestChangeResponse> listChanges(ListResourceLimitRequestChangesCmd cmd) {
+        List<Long> permittedAccounts = new ArrayList<>();
+        Ternary<Long, Boolean, ListProjectResourcesCriteria> scope = listScope(cmd.getId(), null, null, false, false, permittedAccounts);
+        List<ResourceLimitRequestVO> found = requestDao.search(cmd.getId(), null, permittedAccounts, scope.first(), Boolean.TRUE.equals(scope.second()),
+                new Filter(ResourceLimitRequestVO.class, "id", true)).first();
+        if (found.isEmpty()) {
+            throw new InvalidParameterValueException("No such resource limit request");
+        }
+        Answer answer = new Answer(found);
+        ListResponse<ResourceLimitRequestChangeResponse> response = new ListResponse<>();
+        response.setResponses(changeDao.listJournal(found.get(0).getId(), cmd.getStartIndex(), cmd.getPageSizeVal()).stream()
+                .map(change -> createChangeResponse(change, found.get(0), answer)).collect(Collectors.toList()), changeDao.countJournal(found.get(0).getId()));
+        return response;
+    }
+
+    /** What the entries of one answer have in common, each read once however many entries there are. */
+    private final class Answer {
+        private final Date now = now();
+        private final Map<Long, Long> revisions;
+        private final Map<Long, ResourceLimitRequestChangeVO> waitingAsks = new HashMap<>();
+        private final Map<Long, ResourceLimitRequestChangeVO> lastChanges = new HashMap<>();
+        private final Map<Long, String> usernames = new HashMap<>();
+        private final Map<Long, AccountQuota> quotas = new HashMap<>();
+        private Defaults defaults;
+        private Set<String> gpuTypes;
+
+        Answer(List<ResourceLimitRequestVO> requests) {
+            Map<Long, ResourceLimitRequestVO> byId = new HashMap<>();
+            requests.forEach(request -> byId.put(request.getId(), request));
+            revisions = changeDao.revisionsOf(byId.keySet());
+            changeDao.listPendingAsks(byId.keySet()).stream().filter(ask -> isDecidable(ask, byId.get(ask.getRequestId())))
+                    .forEach(ask -> waitingAsks.put(ask.getRequestId(), ask));
+            changeDao.listLastFinished(byId.keySet()).forEach(change -> lastChanges.put(change.getRequestId(), change));
+        }
+
+        String usernameOf(Long userId) {
+            if (userId != null && !usernames.containsKey(userId)) {
+                UserVO user = userDao.findByIdIncludingRemoved(userId);
+                usernames.put(userId, user == null ? null : user.getUsername());
+            }
+            return usernames.get(userId);
+        }
+
+        /** @return the quota of the account, or null for an account whose limits do not follow its grants */
+        AccountQuota quotaOf(long accountId) {
+            if (!quotas.containsKey(accountId)) {
+                Account account = accountDao.findById(accountId);
+                quotas.put(accountId, followsGrants(account) ? read(account) : null);
+            }
+            return quotas.get(accountId);
+        }
+
+        private AccountQuota read(Account account) {
+            if (defaults == null) {
+                defaults = defaults();
+                gpuTypes = gpuUnits().keySet();
+            }
+            return new AccountQuota(enforcedQuota(account, gpuTypes), defaults, gpuTypes,
+                    requestDao.listByAccountAndStates(account.getId(), ResourceLimitRequestVO.State.Approved), now);
+        }
+    }
+
+    private static final class AccountQuota {
+        final ResourceLimitQuotaResponse effective;
+        private final Defaults defaults;
+        private final Set<String> gpuTypes;
+        private final List<ResourceLimitRequestVO> grants;
+        private final Date now;
+
+        AccountQuota(ResourceLimitQuotaResponse effective, Defaults defaults, Set<String> gpuTypes, List<ResourceLimitRequestVO> grants, Date now) {
+            this.effective = effective;
+            this.defaults = defaults;
+            this.gpuTypes = gpuTypes;
+            this.grants = grants;
+            this.now = now;
+        }
+
+        /** @return the quota as a recompute would write it if the request granted nothing */
+        ResourceLimitQuotaResponse baselineOf(ResourceLimitRequestVO request) {
+            Quota quota = quotaOf(defaults, gpuTypes, grants.stream().filter(grant -> grant.getId() != request.getId()).collect(Collectors.toList()), now);
+            return new ResourceLimitQuotaResponse(quota.cpu, quota.memoryMib, quota.storageGib, quota.gpus);
+        }
+    }
+
+    /**
+     * The quota as the account's limits enforce it, read from the limits that {@link #limitRows} writes. The vCPUs and
+     * memory of Instances without a GPU are the limits of the host tags that are no GPU type; where those differ, and for a
+     * GPU type that is no limit tag, there is no one value.
+     */
+    private ResourceLimitQuotaResponse enforcedQuota(Account account, Set<String> gpuTypes) {
+        List<String> tags = resourceLimitService.getResourceLimitHostTags();
+        List<String> tagsWithoutGpu = tags.stream().filter(tag -> !gpuTypes.contains(tag)).collect(Collectors.toList());
+        if (tags.isEmpty()) {
+            tagsWithoutGpu.add(null);
+        }
+        long storage = resourceLimitService.findCorrectResourceLimitForAccount(account, ResourceType.primary_storage, null);
+        Map<String, Long> gpus = new TreeMap<>();
+        tags.stream().filter(gpuTypes::contains)
+                .forEach(type -> gpus.put(type, resourceLimitService.findCorrectResourceLimitForAccount(account, ResourceType.gpu, type)));
+        return new ResourceLimitQuotaResponse(commonLimit(account, ResourceType.cpu, tagsWithoutGpu), commonLimit(account, ResourceType.memory, tagsWithoutGpu),
+                storage < 0 ? storage : storage / ResourceType.bytesToGiB, gpus);
+    }
+
+    private Long commonLimit(Account account, ResourceType type, List<String> tags) {
+        List<Long> limits = tags.stream().map(tag -> resourceLimitService.findCorrectResourceLimitForAccount(account, type, tag)).distinct()
+                .collect(Collectors.toList());
+        return limits.size() == 1 ? limits.get(0) : null;
     }
 
     @Override
@@ -330,28 +611,25 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
         ResourceLimitRequestVO request = requestOf(id);
         accountManager.checkAccess(context.getCallingAccount(), null, true, request);
         Account owner = accountDao.findByIdIncludingRemoved(request.getAccountId());
-        Date now = now();
-        ResourceLimitRequestVO cancelled = inTransaction(status -> {
-            lockAccount(owner.getId());
-            ResourceLimitRequestVO current = requestDao.findById(id);
+        long userId = context.getCallingUserId();
+        return transition(owner.getId(), id, Needs.NOTHING, (current, now) -> {
             if (current.getState() != ResourceLimitRequestVO.State.Pending && current.getState() != ResourceLimitRequestVO.State.Approved) {
                 throw new InvalidParameterValueException(String.format("Resource limit request %s is %s; only a pending request or a grant can be cancelled",
                         current.getUuid(), current.getState()));
             }
-            if (current.getState() == ResourceLimitRequestVO.State.Approved && context.getCallingAccount().getId() != current.getAccountId()) {
+            boolean grant = current.getState() == ResourceLimitRequestVO.State.Approved;
+            if (grant && context.getCallingAccount().getId() != current.getAccountId()) {
                 throw new PermissionDeniedException(String.format("Grant %s is given up only by its own Account; another account ends it with "
                         + "revokeResourceLimitRequest", current.getUuid()));
             }
-            current.setState(ResourceLimitRequestVO.State.Cancelled);
-            requestDao.update(current.getId(), current);
-            if (followsGrants(owner)) {
-                writeLimits(owner, now);
-            }
-            recordEvent(context.getCallingUserId(), owner, EventTypes.EVENT_RESOURCE_LIMIT_REQUEST_CANCEL,
-                    String.format("Resource limit request %s cancelled", current.getUuid()));
-            return current;
+            return () -> {
+                cancelWaitingAsk(current, userId, now);
+                journal(current, grant ? ResourceLimitRequestChangeVO.Kind.GiveBack : ResourceLimitRequestChangeVO.Kind.Cancel, userId, now, null,
+                        changed -> changed.setState(ResourceLimitRequestVO.State.Cancelled));
+                return new Outcome<>(current, EventTypes.EVENT_RESOURCE_LIMIT_REQUEST_CANCEL, String.format("Resource limit request %s cancelled",
+                        current.getUuid()));
+            };
         });
-        return cancelled;
     }
 
     @Override
@@ -359,29 +637,23 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
         CallContext context = CallContext.current();
         ResourceLimitRequestVO request = requestOf(cmd.getId());
         Account owner = decidableOwner(context.getCallingAccount(), request);
-        if (!followsGrants(owner)) {
-            throw new InvalidParameterValueException(String.format("The limits of Account %s are not set by grants; its request can be rejected, "
-                    + "not approved", owner.getAccountName()));
-        }
-        long cpu = cmd.getCpu() == null ? request.getCpu() : requested(CPU, cmd.getCpu());
-        long memory = cmd.getMemory() == null ? request.getMemoryMib() : requested(MEMORY, cmd.getMemory());
-        long storage = cmd.getStorage() == null ? request.getStorageGib() : requested(STORAGE, cmd.getStorage());
-        Map<String, Long> gpus = requestedGpus(cmd.getGpu() == null ? request.getGpus() : cmd.getGpu());
-        Date expiry = cmd.getExpiry() == null ? grantExpiryOf(request.getRequestedExpiry()) : expiryOf(cmd.getExpiry());
+        requireFollowsGrants(owner);
+        long userId = context.getCallingUserId();
         String comment = StringUtils.trimToNull(cmd.getComment());
-        Date now = now();
-        ResourceLimitRequestVO approved = inTransaction(status -> {
-            lockAccount(owner.getId());
-            ResourceLimitRequestVO current = pending(cmd.getId());
-            current.approve(cpu, memory, storage, gpus, expiry);
-            current.decide(context.getCallingUserId(), now, comment);
-            requestDao.update(current.getId(), current);
-            writeLimits(owner, now);
-            recordEvent(context.getCallingUserId(), owner, EventTypes.EVENT_RESOURCE_LIMIT_REQUEST_APPROVE, String.format("Resource limit request %s approved: %s",
-                    current.getUuid(), describe(cpu, memory, storage, gpus, expiry)));
-            return current;
+        ResourceLimitRequestVO approved = transition(owner.getId(), cmd.getId(), new Needs(true, false, null), (current, now) -> {
+            requirePending(current);
+            Values grant = new Values(cmd.getCpu() == null ? current.getCpu() : requested(CPU, cmd.getCpu()),
+                    cmd.getMemory() == null ? current.getMemoryMib() : requested(MEMORY, cmd.getMemory()),
+                    cmd.getStorage() == null ? current.getStorageGib() : requested(STORAGE, cmd.getStorage()),
+                    grantedGpus(cmd.getGpu(), current.getGpus(), null),
+                    cmd.getExpiry() == null ? grantExpiryOf(current.getRequestedExpiry(), now) : expiryOf(cmd.getExpiry(), now));
+            return () -> {
+                journal(current, ResourceLimitRequestChangeVO.Kind.Approve, userId, now, comment, granted(grant, userId, now, comment));
+                return new Outcome<>(current, EventTypes.EVENT_RESOURCE_LIMIT_REQUEST_APPROVE, String.format("Resource limit request %s approved: %s",
+                        current.getUuid(), describe(grant)));
+            };
         });
-        notifyAfterCommit("Mailing the decision of " + approved, () -> mailDecision(approved, owner));
+        notifyAfterCommit("Mailing the decision of " + approved, () -> mailDecision(Notice.APPROVED, approved, owner));
         return approved;
     }
 
@@ -390,50 +662,56 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
         CallContext context = CallContext.current();
         ResourceLimitRequestVO request = requestOf(id);
         Account owner = decidableOwner(context.getCallingAccount(), request);
-        Date now = now();
-        ResourceLimitRequestVO rejected = inTransaction(status -> {
-            lockAccount(owner.getId());
-            ResourceLimitRequestVO current = pending(id);
-            current.setState(ResourceLimitRequestVO.State.Rejected);
-            current.decide(context.getCallingUserId(), now, StringUtils.trimToNull(reason));
-            requestDao.update(current.getId(), current);
-            recordEvent(context.getCallingUserId(), owner, EventTypes.EVENT_RESOURCE_LIMIT_REQUEST_REJECT,
-                    String.format("Resource limit request %s rejected", current.getUuid()));
-            return current;
+        long userId = context.getCallingUserId();
+        String comment = StringUtils.trimToNull(reason);
+        ResourceLimitRequestVO rejected = transition(owner.getId(), id, Needs.NOTHING, (current, now) -> {
+            requirePending(current);
+            return () -> {
+                journal(current, ResourceLimitRequestChangeVO.Kind.Reject, userId, now, comment, changed -> {
+                    changed.setState(ResourceLimitRequestVO.State.Rejected);
+                    changed.decide(userId, now, comment);
+                });
+                return new Outcome<>(current, EventTypes.EVENT_RESOURCE_LIMIT_REQUEST_REJECT, String.format("Resource limit request %s rejected",
+                        current.getUuid()));
+            };
         });
-        notifyAfterCommit("Mailing the decision of " + rejected, () -> mailDecision(rejected, owner));
+        notifyAfterCommit("Mailing the decision of " + rejected, () -> mailDecision(Notice.REJECTED, rejected, owner));
         return rejected;
     }
 
     @Override
-    public ResourceLimitRequestVO revokeRequest(long id, String reason) {
+    public ResourceLimitRequestVO revokeRequest(long id, Long revision, String reason) {
         CallContext context = CallContext.current();
         ResourceLimitRequestVO request = requestOf(id);
         Account owner = decidableOwner(context.getCallingAccount(), request);
-        Date now = now();
-        ResourceLimitRequestVO revoked = inTransaction(status -> {
-            lockAccount(owner.getId());
-            ResourceLimitRequestVO current = requestDao.findById(id);
+        long userId = context.getCallingUserId();
+        String comment = StringUtils.trimToNull(reason);
+        AtomicBoolean askCancelled = new AtomicBoolean();
+        ResourceLimitRequestVO revoked = transition(owner.getId(), id, new Needs(false, false, revision), (current, now) -> {
             if (current.getState() != ResourceLimitRequestVO.State.Approved) {
                 throw new InvalidParameterValueException(String.format("Resource limit request %s is %s; only a grant can be revoked", current.getUuid(),
                         current.getState()));
             }
-            current.setState(ResourceLimitRequestVO.State.Revoked);
-            current.decide(context.getCallingUserId(), now, StringUtils.trimToNull(reason));
-            requestDao.update(current.getId(), current);
-            if (followsGrants(owner)) {
-                writeLimits(owner, now);
-            }
-            recordEvent(context.getCallingUserId(), owner, EventTypes.EVENT_RESOURCE_LIMIT_REQUEST_REVOKE,
-                    String.format("Resource limit grant %s revoked", current.getUuid()));
-            return current;
+            return () -> {
+                askCancelled.set(cancelWaitingAsk(current, userId, now));
+                journal(current, ResourceLimitRequestChangeVO.Kind.Revoke, userId, now, comment, changed -> {
+                    changed.setState(ResourceLimitRequestVO.State.Revoked);
+                    changed.decide(userId, now, comment);
+                });
+                return new Outcome<>(current, EventTypes.EVENT_RESOURCE_LIMIT_REQUEST_REVOKE, String.format("Resource limit grant %s revoked",
+                        current.getUuid()));
+            };
         });
-        notifyAfterCommit("Mailing the decision of " + revoked, () -> mailDecision(revoked, owner));
+        notifyAfterCommit("Mailing the decision of " + revoked, () -> mailRevoked(revoked, owner, askCancelled.get()));
         return revoked;
     }
 
     @Override
     public ResourceLimitRequestResponse createResponse(ResourceLimitRequestVO request) {
+        return createResponse(request, new Answer(Collections.singletonList(request)));
+    }
+
+    private ResourceLimitRequestResponse createResponse(ResourceLimitRequestVO request, Answer answer) {
         ResourceLimitRequestResponse response = new ResourceLimitRequestResponse();
         response.setId(request.getUuid());
         AccountVO account = accountDao.findByIdIncludingRemoved(request.getAccountId());
@@ -460,14 +738,244 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
             response.setApprovedGpu(request.getApprovedGpus());
             response.setApprovedExpiry(request.getApprovedExpiry());
         }
-        if (request.getApproverId() != null) {
-            UserVO approver = userDao.findByIdIncludingRemoved(request.getApproverId());
-            response.setApprover(approver == null ? null : approver.getUsername());
-        }
+        response.setApprover(answer.usernameOf(request.getApproverId()));
         response.setDecided(request.getDecidedAt());
         response.setComment(request.getComment());
         response.setExpiryWarningDays(request.getExpiryWarningDays());
         response.setCreated(request.getCreated());
+        response.setRevision(answer.revisions.getOrDefault(request.getId(), 0L));
+        ResourceLimitRequestChangeVO ask = answer.waitingAsks.get(request.getId());
+        if (ask != null) {
+            response.setPendingChange(createChangeResponse(ask, request, answer));
+        }
+        ResourceLimitRequestChangeVO last = answer.lastChanges.get(request.getId());
+        if (last != null) {
+            response.setLastChange(whatHappened(last, request, answer));
+        }
+        return response;
+    }
+
+    @Override
+    public ResourceLimitRequestChangeVO createChange(CreateResourceLimitRequestChangeCmd cmd) {
+        CallContext context = CallContext.current();
+        ResourceLimitRequestVO request = requestOf(cmd.getId());
+        Account owner = context.getCallingAccount();
+        requireOwn(owner, request);
+        if (!followsGrants(owner)) {
+            throw new InvalidParameterValueException(String.format("The limits of Account %s are not set by grants; it cannot request them", owner.getAccountName()));
+        }
+        String reason = StringUtils.trimToNull(cmd.getReason());
+        long userId = context.getCallingUserId();
+        return transition(owner.getId(), cmd.getId(), new Needs(false, false, cmd.getRevision()), (current, now) -> {
+            if (!isDecided(current)) {
+                throw new InvalidParameterValueException(String.format("Resource limit request %s is %s; a change is asked for of an approved, rejected, "
+                        + "expired or revoked request", current.getUuid(), current.getState()));
+            }
+            Values inForce = inForce(current);
+            Values asked = new Values(requested(CPU, cmd.getCpu()), requested(MEMORY, cmd.getMemory()), requested(STORAGE, cmd.getStorage()),
+                    requestedGpus(cmd.getGpu(), inForce), expiryOf(cmd.getExpiry(), now));
+            if (asked.allZero()) {
+                throw new InvalidParameterValueException("A change of a resource limit request asks for at least one of cpu, memory, storage and gpu");
+            }
+            if (asked.equals(inForce)) {
+                throw new InvalidParameterValueException(String.format("What is asked for is what is in force by resource limit request %s", current.getUuid()));
+            }
+            return () -> {
+                cancelWaitingAsk(current, userId, now);
+                ResourceLimitRequestChangeVO ask = changeDao.persist(ResourceLimitRequestChangeVO.ask(current, nextEvent(current), userId, now, asked.cpu,
+                        asked.memoryMib, asked.storageGib, asked.gpus, asked.expiry, reason));
+                return new Outcome<>(ask, EventTypes.EVENT_RESOURCE_LIMIT_REQUEST_CHANGE_CREATE, String.format("Change %s of resource limit request %s: %s",
+                        ask.getUuid(), current.getUuid(), describe(asked)));
+            };
+        });
+    }
+
+    @Override
+    public ResourceLimitRequestChangeVO cancelChange(long id) {
+        CallContext context = CallContext.current();
+        ResourceLimitRequestVO request = requestOf(askOf(id).getRequestId());
+        Account owner = context.getCallingAccount();
+        requireOwn(owner, request);
+        long userId = context.getCallingUserId();
+        return transition(owner.getId(), request.getId(), Needs.NOTHING, (current, now) -> {
+            ResourceLimitRequestChangeVO ask = waitingAsk(id);
+            return () -> {
+                endAsk(ask, current, ResourceLimitRequestChangeVO.State.Cancelled, userId, now, null, null);
+                return new Outcome<>(ask, EventTypes.EVENT_RESOURCE_LIMIT_REQUEST_CHANGE_CANCEL, String.format("Change %s of resource limit request %s cancelled",
+                        ask.getUuid(), current.getUuid()));
+            };
+        });
+    }
+
+    @Override
+    public ResourceLimitRequestChangeVO approveChange(ApproveResourceLimitRequestChangeCmd cmd) {
+        CallContext context = CallContext.current();
+        ResourceLimitRequestVO request = requestOf(askOf(cmd.getId()).getRequestId());
+        Account owner = decidableOwner(context.getCallingAccount(), request);
+        requireFollowsGrants(owner);
+        long userId = context.getCallingUserId();
+        String comment = StringUtils.trimToNull(cmd.getComment());
+        ResourceLimitRequestChangeVO approved = transition(owner.getId(), request.getId(), new Needs(true, true, cmd.getRevision()), (current, now) -> {
+            ResourceLimitRequestChangeVO ask = waitingAsk(cmd.getId());
+            Values grant = new Values(cmd.getCpu() == null ? ask.getAskedCpu() : requested(CPU, cmd.getCpu()),
+                    cmd.getMemory() == null ? ask.getAskedMemoryMib() : requested(MEMORY, cmd.getMemory()),
+                    cmd.getStorage() == null ? ask.getAskedStorageGib() : requested(STORAGE, cmd.getStorage()),
+                    grantedGpus(cmd.getGpu(), ask.getAskedGpus(), inForce(current)),
+                    cmd.getExpiry() == null ? grantExpiryOf(ask.getAskedExpiry(), now) : expiryOf(cmd.getExpiry(), now));
+            requireSomething(grant);
+            if (grant.equals(inForce(current))) {
+                throw new InvalidParameterValueException(String.format("This is what is in force by resource limit request %s: nothing would change; reject the "
+                        + "change that was asked for instead", current.getUuid()));
+            }
+            return () -> {
+                endAsk(ask, current, ResourceLimitRequestChangeVO.State.Approved, userId, now, comment, granted(grant, userId, now, comment)
+                        .andThen(changed -> changed.ask(ask.getAskedCpu(), ask.getAskedMemoryMib(), ask.getAskedStorageGib(), ask.getAskedGpus(),
+                                ask.getReason(), ask.getAskedExpiry())));
+                return new Outcome<>(ask, EventTypes.EVENT_RESOURCE_LIMIT_REQUEST_CHANGE_APPROVE, String.format(
+                        "Change %s of resource limit request %s approved: %s", ask.getUuid(), current.getUuid(), describe(grant)));
+            };
+        });
+        notifyAfterCommit("Mailing the decision of " + approved, () -> mailChangeApproved(approved, owner));
+        return approved;
+    }
+
+    @Override
+    public ResourceLimitRequestChangeVO rejectChange(long id, Long revision, String reason) {
+        CallContext context = CallContext.current();
+        ResourceLimitRequestVO request = requestOf(askOf(id).getRequestId());
+        Account owner = decidableOwner(context.getCallingAccount(), request);
+        long userId = context.getCallingUserId();
+        String comment = StringUtils.trimToNull(reason);
+        ResourceLimitRequestChangeVO rejected = transition(owner.getId(), request.getId(), new Needs(false, true, revision), (current, now) -> {
+            ResourceLimitRequestChangeVO ask = waitingAsk(id);
+            return () -> {
+                endAsk(ask, current, ResourceLimitRequestChangeVO.State.Rejected, userId, now, comment, null);
+                return new Outcome<>(ask, EventTypes.EVENT_RESOURCE_LIMIT_REQUEST_CHANGE_REJECT, String.format("Change %s of resource limit request %s rejected",
+                        ask.getUuid(), current.getUuid()));
+            };
+        });
+        notifyAfterCommit("Mailing the decision of " + rejected, () -> mailChangeRejected(rejected, owner));
+        return rejected;
+    }
+
+    @Override
+    public ResourceLimitRequestVO amendRequest(AmendResourceLimitRequestCmd cmd) {
+        CallContext context = CallContext.current();
+        ResourceLimitRequestVO request = requestOf(cmd.getId());
+        Account owner = decidableOwner(context.getCallingAccount(), request);
+        requireFollowsGrants(owner);
+        String comment = StringUtils.trimToNull(cmd.getComment());
+        if (comment == null) {
+            throw new InvalidParameterValueException("A change of a resource limit request needs a comment that says why");
+        }
+        long userId = context.getCallingUserId();
+        ResourceLimitRequestChangeVO amended = transition(owner.getId(), cmd.getId(), new Needs(true, true, cmd.getRevision()), (current, now) -> {
+            if (current.getState() == ResourceLimitRequestVO.State.Pending) {
+                throw new InvalidParameterValueException(String.format("Resource limit request %s is %s; approve it with other values, or reject it",
+                        current.getUuid(), current.getState()));
+            }
+            ResourceLimitRequestChangeVO ask = changeDao.findPendingAsk(current.getId());
+            if (ask != null) {
+                throw new InvalidParameterValueException(String.format("The Account of resource limit request %s has asked for the change %s; approve it, with "
+                        + "other values if need be, or reject it first", current.getUuid(), ask.getUuid()));
+            }
+            Values inForce = inForce(current);
+            boolean hadGrant = current.getApprovedCpu() != null;
+            Values kept = hadGrant ? lastGranted(current) : new Values(current.getCpu(), current.getMemoryMib(), current.getStorageGib(),
+                    current.getGpus(), current.getRequestedExpiry());
+            Values grant = new Values(cmd.getCpu() == null ? kept.cpu : requested(CPU, cmd.getCpu()),
+                    cmd.getMemory() == null ? kept.memoryMib : requested(MEMORY, cmd.getMemory()),
+                    cmd.getStorage() == null ? kept.storageGib : requested(STORAGE, cmd.getStorage()),
+                    grantedGpus(cmd.getGpu(), kept.gpus, inForce), hadGrant ? amendedExpiry(cmd.getExpiry(), kept.expiry, now)
+                            : cmd.getExpiry() == null ? grantExpiryOf(kept.expiry, now) : expiryOf(cmd.getExpiry(), now));
+            requireSomething(grant);
+            if (grant.equals(inForce)) {
+                throw new InvalidParameterValueException(String.format("The change is what is in force by resource limit request %s", current.getUuid()));
+            }
+            return () -> {
+                ResourceLimitRequestChangeVO change = journal(current, ResourceLimitRequestChangeVO.Kind.Direct, userId, now, comment,
+                        granted(grant, userId, now, comment));
+                return new Outcome<>(change, EventTypes.EVENT_RESOURCE_LIMIT_REQUEST_AMEND, String.format("Resource limit request %s changed: %s",
+                        current.getUuid(), describe(grant)));
+            };
+        });
+        notifyAfterCommit("Mailing the change " + amended, () -> mailAmended(amended, owner));
+        return requestOf(cmd.getId());
+    }
+
+    /** @return the expiry as it is when the given day is its own or none is given, which needs it not to be past; else the end of the given day */
+    private Date amendedExpiry(String day, Date kept, Date now) {
+        boolean unchanged = day == null || (kept == null ? StringUtils.isBlank(day)
+                : day.trim().equals(kept.toInstant().atZone(expiryZone()).toLocalDate().toString()));
+        if (!unchanged) {
+            return expiryOf(day, now);
+        }
+        if (past(kept, now)) {
+            throw new InvalidParameterValueException(String.format("The expiry %s is past; give another", formatted(kept)));
+        }
+        return kept;
+    }
+
+    @Override
+    public ResourceLimitRequestChangeResponse createChangeResponse(ResourceLimitRequestChangeVO change) {
+        ResourceLimitRequestVO request = requestOf(change.getRequestId());
+        return createChangeResponse(change, request, new Answer(Collections.singletonList(request)));
+    }
+
+    /** The entry without the values: what happened, who did it, when and with which comment. */
+    private static ResourceLimitRequestChangeResponse whatHappened(ResourceLimitRequestChangeVO change, ResourceLimitRequestVO request, Answer answer) {
+        ResourceLimitRequestChangeResponse response = new ResourceLimitRequestChangeResponse();
+        response.setId(change.getUuid());
+        response.setRequestId(request.getUuid());
+        response.setKind(change.getKind().toString());
+        response.setState(change.getState().toString());
+        response.setActor(answer.usernameOf(change.getActorId()));
+        response.setCreated(change.getCreated());
+        response.setDecider(answer.usernameOf(change.getDeciderId()));
+        response.setDecided(change.getDecidedAt());
+        response.setComment(change.getComment());
+        return response;
+    }
+
+    private static ResourceLimitRequestChangeResponse createChangeResponse(ResourceLimitRequestChangeVO change, ResourceLimitRequestVO request, Answer answer) {
+        ResourceLimitRequestChangeResponse response = whatHappened(change, request, answer);
+        if (change.getKind() == ResourceLimitRequestChangeVO.Kind.Ask) {
+            response.setCpu(change.getAskedCpu());
+            response.setMemory(change.getAskedMemoryMib());
+            response.setStorage(change.getAskedStorageGib());
+            response.setGpu(change.getAskedGpus());
+            response.setExpiry(change.getAskedExpiry());
+            response.setReason(change.getReason());
+        }
+        if (change.getBeforeState() != null) {
+            response.setBeforeState(change.getBeforeState().toString());
+            response.setBeforeCpu(change.getBeforeCpu());
+            response.setBeforeMemory(change.getBeforeMemoryMib());
+            response.setBeforeStorage(change.getBeforeStorageGib());
+            response.setBeforeGpu(change.getBeforeGpus());
+            response.setBeforeReason(change.getBeforeReason());
+            response.setBeforeExpiry(change.getBeforeRequestedExpiry());
+            response.setBeforeApprover(answer.usernameOf(change.getBeforeApproverId()));
+            response.setBeforeDecided(change.getBeforeDecidedAt());
+            response.setBeforeComment(change.getBeforeComment());
+        }
+        if (change.getBeforeApprovedCpu() != null) {
+            response.setBeforeApprovedCpu(change.getBeforeApprovedCpu());
+            response.setBeforeApprovedMemory(change.getBeforeApprovedMemoryMib());
+            response.setBeforeApprovedStorage(change.getBeforeApprovedStorageGib());
+            response.setBeforeApprovedGpu(change.getBeforeApprovedGpus());
+            response.setBeforeApprovedExpiry(change.getBeforeApprovedExpiry());
+        }
+        if (change.getAfterState() != null) {
+            response.setAfterState(change.getAfterState().toString());
+        }
+        if (change.getAfterApprovedCpu() != null) {
+            response.setAfterApprovedCpu(change.getAfterApprovedCpu());
+            response.setAfterApprovedMemory(change.getAfterApprovedMemoryMib());
+            response.setAfterApprovedStorage(change.getAfterApprovedStorageGib());
+            response.setAfterApprovedGpu(change.getAfterApprovedGpus());
+            response.setAfterApprovedExpiry(change.getAfterApprovedExpiry());
+        }
         return response;
     }
 
@@ -488,12 +996,228 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
         return request;
     }
 
-    private ResourceLimitRequestVO pending(long id) {
-        ResourceLimitRequestVO current = requestDao.findById(id);
+    private ResourceLimitRequestChangeVO askOf(long id) {
+        ResourceLimitRequestChangeVO ask = changeDao.findById(id);
+        if (ask == null || ask.getKind() != ResourceLimitRequestChangeVO.Kind.Ask) {
+            throw new InvalidParameterValueException("No such change of a resource limit request was asked for");
+        }
+        return ask;
+    }
+
+    /** @return the Ask, which still waits; read under the lock on the account */
+    private ResourceLimitRequestChangeVO waitingAsk(long id) {
+        ResourceLimitRequestChangeVO ask = askOf(id);
+        if (ask.getState() != ResourceLimitRequestChangeVO.State.Pending) {
+            throw new InvalidParameterValueException(String.format("Change %s of a resource limit request is %s, not pending", ask.getUuid(), ask.getState()));
+        }
+        return ask;
+    }
+
+    /** Only the owning account asks for a change and withdraws it; whoever decides changes the request directly. */
+    private static void requireOwn(Account caller, ResourceLimitRequestVO request) {
+        if (caller.getId() != request.getAccountId()) {
+            throw new PermissionDeniedException("A change of a resource limit request is asked for and withdrawn only by the Account of the request");
+        }
+    }
+
+    /**
+     * What is decided or asked for applies to the request as it was shown. What the system does on its own is no move while nothing
+     * followed it: the expiry was shown with the request, and an Ask that cannot be decided is not shown as waiting.
+     */
+    private void requireUnmoved(ResourceLimitRequestVO current, Needs needs) {
+        if (needs.seen == null) {
+            if (needs.revision) {
+                throw new InvalidParameterValueException("A decision names the revision of the resource limit request that it is made on");
+            }
+            return;
+        }
+        long revision = changeDao.revisionOf(current.getId());
+        if (needs.seen != revision && !(needs.seen == revision - 1 && isOfTheSystem(changeDao.findByEvent(current.getId(), revision), revision))) {
+            throw new InvalidParameterValueException(String.format("Resource limit request %s changed: it is at revision %d, not %d; look again", current.getUuid(),
+                    revision, needs.seen));
+        }
+    }
+
+    /** @return whether the event is the expiry of the grant, or the end of an Ask that nobody decided or withdrew */
+    private static boolean isOfTheSystem(ResourceLimitRequestChangeVO change, long event) {
+        return change != null && (change.getKind() == ResourceLimitRequestChangeVO.Kind.Expire
+                || Objects.equals(change.getEndedSeq(), event) && change.getState() == ResourceLimitRequestChangeVO.State.Cancelled && change.getDeciderId() == null);
+    }
+
+    private static void requireSomething(Values grant) {
+        if (grant.allZero()) {
+            throw new InvalidParameterValueException("A change grants at least one of cpu, memory, storage and gpu; revokeResourceLimitRequest ends a grant");
+        }
+    }
+
+    /**
+     * An Ask is decided on a request that has been decided and not withdrawn or given back. A revocation ends the Ask that
+     * waits; one that was made of the grant before the revocation was left by a server that does not know the journal, and is
+     * not decided. An Ask made of the revoked request itself is none of these, whatever the clocks say.
+     */
+    private boolean isDecidable(ResourceLimitRequestChangeVO ask, ResourceLimitRequestVO request) {
+        if (!isDecided(request)) {
+            return false;
+        }
+        return request.getState() != ResourceLimitRequestVO.State.Revoked || request.getDecidedAt() == null || !request.getDecidedAt().after(ask.getCreated())
+                || stateWhenAsked(ask) == ResourceLimitRequestVO.State.Revoked;
+    }
+
+    /** @return the state in which the event before the Ask left the request, or null when the Ask is the first event */
+    private ResourceLimitRequestVO.State stateWhenAsked(ResourceLimitRequestChangeVO ask) {
+        ResourceLimitRequestChangeVO before = changeDao.findByEvent(ask.getRequestId(), ask.getSeq() - 1);
+        return before == null ? null : before.getAfterState();
+    }
+
+    private static boolean isDecided(ResourceLimitRequestVO request) {
+        return request.getState() != ResourceLimitRequestVO.State.Pending && request.getState() != ResourceLimitRequestVO.State.Cancelled;
+    }
+
+    private static void requirePending(ResourceLimitRequestVO current) {
         if (current.getState() != ResourceLimitRequestVO.State.Pending) {
             throw new InvalidParameterValueException(String.format("Resource limit request %s is %s, not pending", current.getUuid(), current.getState()));
         }
-        return current;
+    }
+
+    /**
+     * Runs one transition of a request in one transaction, under the lock on the request's account and on the account and the
+     * row as they are under that lock. What is due by then comes first, as events of their own: a grant that is past its expiry
+     * is expired, and an Ask that cannot be decided is ended. {@code decide} gets the row and the time, which is the one time of
+     * the transaction; it reads and refuses but writes nothing, and what it returns writes. A refusal so leaves nothing written
+     * but what was due, which holds whatever follows it.
+     */
+    private <T> T transition(long accountId, long requestId, Needs needs, BiFunction<ResourceLimitRequestVO, Date, Supplier<Outcome<T>>> decide) {
+        AtomicReference<RuntimeException> refusal = new AtomicReference<>();
+        T result = inTransaction(status -> {
+            Account owner = lockAccount(accountId);
+            ResourceLimitRequestVO current = requestOf(requestId);
+            Date now = now();
+            Values before = inForce(current);
+            boolean expired = expireIfDue(current, owner, now);
+            boolean ended = endUndecidableAsk(current, now);
+            Supplier<Outcome<T>> operation = null;
+            try {
+                if (needs.followsGrants) {
+                    requireFollowsGrants(owner);
+                }
+                requireUnmoved(current, needs);
+                operation = decide.apply(current, now);
+            } catch (InvalidParameterValueException | PermissionDeniedException e) {
+                if (!expired && !ended) {
+                    throw e;
+                }
+                refusal.set(e);
+            }
+            Outcome<T> outcome = operation == null ? null : operation.get();
+            if (!Objects.equals(before, inForce(current)) && followsGrants(owner)) {
+                writeLimits(owner, now);
+            }
+            if (outcome == null) {
+                return null;
+            }
+            recordEvent(CallContext.current().getCallingUserId(), owner, outcome.event, outcome.description);
+            return outcome.result;
+        });
+        if (refusal.get() != null) {
+            throw refusal.get();
+        }
+        return result;
+    }
+
+    /** @return the number of the request's next event; the caller holds the account's row lock, so no other event takes it */
+    private long nextEvent(ResourceLimitRequestVO request) {
+        return changeDao.revisionOf(request.getId()) + 1;
+    }
+
+    /**
+     * Applies a change to a request and writes its entry in the journal; the caller holds the account's row lock.
+     *
+     * @param actorId the user who acts, or null for the system
+     */
+    private ResourceLimitRequestChangeVO journal(ResourceLimitRequestVO request, ResourceLimitRequestChangeVO.Kind kind, Long actorId, Date now, String comment,
+            Consumer<ResourceLimitRequestVO> change) {
+        ResourceLimitRequestChangeVO entry = ResourceLimitRequestChangeVO.of(request, nextEvent(request), kind, actorId, now);
+        change.accept(request);
+        requestDao.update(request.getId(), request);
+        entry.after(request);
+        entry.setComment(comment);
+        return changeDao.persist(entry);
+    }
+
+    /**
+     * Ends an Ask that waits, with the request before and after it; the caller holds the account's row lock.
+     *
+     * @param deciderId the user who decided or withdrew it, or null for the system
+     * @param change what the Ask does to the request, or null when it takes no effect
+     */
+    private void endAsk(ResourceLimitRequestChangeVO ask, ResourceLimitRequestVO request, ResourceLimitRequestChangeVO.State state, Long deciderId, Date now,
+            String comment, Consumer<ResourceLimitRequestVO> change) {
+        ask.before(request);
+        if (change != null) {
+            change.accept(request);
+            requestDao.update(request.getId(), request);
+        }
+        ask.after(request);
+        ask.end(nextEvent(request), state, deciderId, now, comment);
+        changeDao.update(ask.getId(), ask);
+    }
+
+    /** @return whether an Ask waited */
+    private boolean cancelWaitingAsk(ResourceLimitRequestVO request, Long userId, Date now) {
+        ResourceLimitRequestChangeVO ask = changeDao.findPendingAsk(request.getId());
+        if (ask == null) {
+            return false;
+        }
+        endAsk(ask, request, ResourceLimitRequestChangeVO.State.Cancelled, userId, now, null, null);
+        return true;
+    }
+
+    /**
+     * Ends the Ask that waits on the request if it cannot be decided; the caller holds the account's row lock.
+     *
+     * @return whether there was one
+     */
+    private boolean endUndecidableAsk(ResourceLimitRequestVO request, Date now) {
+        ResourceLimitRequestChangeVO ask = changeDao.findPendingAsk(request.getId());
+        if (ask == null || isDecidable(ask, request)) {
+            return false;
+        }
+        endAsk(ask, request, ResourceLimitRequestChangeVO.State.Cancelled, null, now, null, null);
+        return true;
+    }
+
+    private static Consumer<ResourceLimitRequestVO> granted(Values grant, long approverId, Date now, String comment) {
+        return request -> {
+            if (!Objects.equals(request.getApprovedExpiry(), grant.expiry)) {
+                request.setExpiryWarningDays(null);
+            }
+            request.approve(grant.cpu, grant.memoryMib, grant.storageGib, grant.gpus, grant.expiry);
+            request.decide(approverId, now, comment);
+        };
+    }
+
+    /** Expires a grant that is past its expiry; the caller holds the account's row lock and writes the limits. */
+    private boolean expireIfDue(ResourceLimitRequestVO request, Account owner, Date now) {
+        if (request.getState() != ResourceLimitRequestVO.State.Approved || !expired(request, now)) {
+            return false;
+        }
+        journal(request, ResourceLimitRequestChangeVO.Kind.Expire, null, now, null, grant -> grant.setState(ResourceLimitRequestVO.State.Expired));
+        recordEvent(User.UID_SYSTEM, owner, EventTypes.EVENT_RESOURCE_LIMIT_REQUEST_EXPIRE, String.format("Resource limit grant %s expired", request.getUuid()));
+        return true;
+    }
+
+    /** @return what the request grants, or null unless it is approved */
+    private static Values inForce(ResourceLimitRequestVO request) {
+        return request.getState() == ResourceLimitRequestVO.State.Approved ? lastGranted(request) : null;
+    }
+
+    private static long orZero(Long value) {
+        return value == null ? 0 : value;
+    }
+
+    private static Values lastGranted(ResourceLimitRequestVO request) {
+        return new Values(orZero(request.getApprovedCpu()), orZero(request.getApprovedMemoryMib()), orZero(request.getApprovedStorageGib()),
+                request.getApprovedGpus(), request.getApprovedExpiry());
     }
 
     /**
@@ -512,6 +1236,14 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
         return owner;
     }
 
+    /** What grants needs an account whose limits follow its grants; what closes does not, so that nothing waits or is granted for ever. */
+    private void requireFollowsGrants(Account owner) {
+        if (!followsGrants(owner)) {
+            throw new InvalidParameterValueException(String.format("The limits of Account %s are not set by grants; its requests can be rejected or revoked, "
+                    + "not approved", owner.getAccountName()));
+        }
+    }
+
     private static long requested(String name, Long value) {
         if (value == null) {
             return 0;
@@ -522,23 +1254,53 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
         return value;
     }
 
-    /** @return the given GPU counts without zero counts, after checking that each names a GPU type */
     private Map<String, Long> requestedGpus(Map<String, Long> counts) {
+        return requestedGpus(counts, null);
+    }
+
+    /**
+     * @param inForce what the request grants now, or null: a count that it grants already needs no offering of the type
+     * @return the given GPU counts without zero counts, after checking that each other one names a GPU type
+     */
+    private Map<String, Long> requestedGpus(Map<String, Long> counts, Values inForce) {
         Map<String, Long> gpus = new TreeMap<>();
         if (counts == null || counts.isEmpty()) {
             return gpus;
         }
         Set<String> types = gpuUnits().keySet();
         for (Map.Entry<String, Long> count : counts.entrySet()) {
-            if (!types.contains(count.getKey())) {
+            long value = requested(GPU + " " + count.getKey(), count.getValue());
+            if (value == 0) {
+                continue;
+            }
+            if (!types.contains(count.getKey()) && !isInForce(count, inForce)) {
                 throw new InvalidParameterValueException(String.format("%s is not a GPU type; the GPU types are %s", count.getKey(), types));
             }
-            long value = requested(GPU + " " + count.getKey(), count.getValue());
-            if (value > 0) {
-                gpus.put(count.getKey(), value);
-            }
+            gpus.put(count.getKey(), value);
         }
         return gpus;
+    }
+
+    /**
+     * The GPUs to grant: the given ones, which are the whole set, or the kept ones when none are given. A kept type that nothing
+     * sizes and that is not in force would count nothing; whether it is left out is for the one who grants to say.
+     */
+    private Map<String, Long> grantedGpus(Map<String, Long> given, Map<String, Long> kept, Values inForce) {
+        if (given != null) {
+            return requestedGpus(given, inForce);
+        }
+        Set<String> types = gpuUnits().keySet();
+        for (Map.Entry<String, Long> count : kept.entrySet()) {
+            if (count.getValue() > 0 && !types.contains(count.getKey()) && !isInForce(count, inForce)) {
+                throw new InvalidParameterValueException(String.format("GPU type %s has no offering with one GPU and is not in force, so it cannot be granted "
+                        + "unasked; send gpu, with %s at 0 or with the set to grant", count.getKey(), count.getKey()));
+            }
+        }
+        return requestedGpus(kept, inForce);
+    }
+
+    private static boolean isInForce(Map.Entry<String, Long> count, Values inForce) {
+        return inForce != null && count.getValue().equals(inForce.gpus.get(count.getKey()));
     }
 
     protected Date now() {
@@ -549,14 +1311,10 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
         return ZoneId.of(ExpiryTimezone.value());
     }
 
-    private LocalDate today(ZoneId zone) {
-        return LocalDate.now(Clock.fixed(now().toInstant(), zone));
-    }
-
     /** @return the end of the given day, 23:59:59 in the expiry zone, after checking it against the expiry settings */
-    protected Date expiryOf(String day) {
+    protected Date expiryOf(String day, Date now) {
         if (StringUtils.isBlank(day)) {
-            return grantExpiryOf(null);
+            return grantExpiryOf(null, now);
         }
         LocalDate date;
         try {
@@ -564,11 +1322,11 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
         } catch (DateTimeParseException e) {
             throw new InvalidParameterValueException(String.format("%s is not a date of the form yyyy-MM-dd", day));
         }
-        return endOf(date);
+        return endOf(date, now);
     }
 
     /** @return the end of the day on which the given expiry ends, checked against the expiry settings as they are now */
-    private Date grantExpiryOf(Date expiry) {
+    private Date grantExpiryOf(Date expiry, Date now) {
         if (expiry == null) {
             if (ExpiryRequired.value()) {
                 throw new InvalidParameterValueException("An expiry date is required");
@@ -579,12 +1337,12 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
             }
             return null;
         }
-        return endOf(expiry.toInstant().atZone(expiryZone()).toLocalDate());
+        return endOf(expiry.toInstant().atZone(expiryZone()).toLocalDate(), now);
     }
 
-    private Date endOf(LocalDate date) {
+    private Date endOf(LocalDate date, Date now) {
         ZoneId zone = expiryZone();
-        LocalDate today = today(zone);
+        LocalDate today = now.toInstant().atZone(zone).toLocalDate();
         if (date.isBefore(today)) {
             throw new InvalidParameterValueException(String.format("The expiry date %s is in the past", date));
         }
@@ -597,17 +1355,24 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
     }
 
     private static boolean expired(ResourceLimitRequestVO grant, Date now) {
-        return grant.getApprovedExpiry() != null && now.after(grant.getApprovedExpiry());
+        return past(grant.getApprovedExpiry(), now);
+    }
+
+    private static boolean past(Date expiry, Date now) {
+        return expiry != null && now.after(expiry);
     }
 
     protected <T> T inTransaction(TransactionCallback<T> callback) {
         return Transaction.execute(callback);
     }
 
-    private void lockAccount(long accountId) {
-        if (accountDao.lockRow(accountId, true) == null) {
+    /** @return the account as it is under the lock */
+    private Account lockAccount(long accountId) {
+        Account account = accountDao.lockRow(accountId, true);
+        if (account == null) {
             throw new CloudRuntimeException(String.format("Account %d no longer exists", accountId));
         }
+        return account;
     }
 
     /** Accounts whose limits follow their grants: root admin accounts are unlimited, and project accounts follow the project defaults. */
@@ -620,10 +1385,9 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
         if (!followsGrants(account)) {
             return;
         }
-        Date now = now();
         inTransaction(status -> {
             lockAccount(account.getId());
-            writeLimits(account, now);
+            writeLimits(account, now());
             return null;
         });
     }
@@ -674,6 +1438,10 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
 
     /** Per category the larger of the default and the approved value of every grant that has not expired; the default never expires. */
     protected Quota effectiveQuota(Account account, Date now, Defaults defaults, Set<String> gpuTypes) {
+        return quotaOf(defaults, gpuTypes, requestDao.listByAccountAndStates(account.getId(), ResourceLimitRequestVO.State.Approved), now);
+    }
+
+    private static Quota quotaOf(Defaults defaults, Set<String> gpuTypes, List<ResourceLimitRequestVO> grants, Date now) {
         Quota quota = new Quota();
         quota.cpu = defaults.cpu;
         quota.memoryMib = defaults.memoryMib;
@@ -681,16 +1449,9 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
         for (String type : gpuTypes) {
             quota.gpus.put(type, defaults.gpusPerType);
         }
-        for (ResourceLimitRequestVO grant : requestDao.listByAccountAndStates(account.getId(), ResourceLimitRequestVO.State.Approved)) {
-            if (expired(grant, now)) {
-                continue;
-            }
-            quota.cpu = larger(quota.cpu, grant.getApprovedCpu());
-            quota.memoryMib = larger(quota.memoryMib, grant.getApprovedMemoryMib());
-            quota.storageGib = larger(quota.storageGib, grant.getApprovedStorageGib());
-            Map<String, Long> granted = grant.getApprovedGpus();
-            for (String type : gpuTypes) {
-                quota.gpus.put(type, larger(quota.gpus.get(type), granted.get(type)));
+        for (ResourceLimitRequestVO grant : grants) {
+            if (!expired(grant, now)) {
+                quota.raiseTo(lastGranted(grant));
             }
         }
         return quota;
@@ -739,10 +1500,8 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
         return rows;
     }
 
-    private static long larger(Long a, Long b) {
-        long x = a == null ? 0 : a;
-        long y = b == null ? 0 : b;
-        return x == Resource.RESOURCE_UNLIMITED || y == Resource.RESOURCE_UNLIMITED ? Resource.RESOURCE_UNLIMITED : Math.max(x, y);
+    private static long larger(long a, long b) {
+        return a == Resource.RESOURCE_UNLIMITED || b == Resource.RESOURCE_UNLIMITED ? Resource.RESOURCE_UNLIMITED : Math.max(a, b);
     }
 
     private static long plus(long a, long b) {
@@ -901,17 +1660,77 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
     protected void onAccountRemoved(Object args) {
         long accountId = (Long)args;
         try {
-            inTransaction(status -> {
-                for (ResourceLimitRequestVO request : requestDao.listByAccountAndStates(accountId, ResourceLimitRequestVO.State.Pending,
-                        ResourceLimitRequestVO.State.Approved)) {
-                    request.setState(ResourceLimitRequestVO.State.Cancelled);
-                    requestDao.update(request.getId(), request);
-                }
-                return null;
-            });
+            closeRequestsOfRemoved(accountId);
         } catch (RuntimeException e) {
-            logger.error("Cancelling the open resource limit requests of removed Account {} failed: {}", accountId, e.getMessage(), e);
+            logger.error("Cancelling the open resource limit requests of removed Account {} failed; the next expiry check cancels them: {}", accountId,
+                    e.getMessage(), e);
         }
+    }
+
+    /**
+     * Expires the grants of a removed account that are past their expiry, and cancels its other open requests and its waiting
+     * Asks. The account's row is gone and cannot be locked, so nothing else changes its requests but another run of this; each
+     * request is locked for that.
+     */
+    private void closeRequestsOfRemoved(long accountId) {
+        Account owner = accountDao.findByIdIncludingRemoved(accountId);
+        inTransaction(status -> {
+            Date now = now();
+            Set<Long> requestIds = new TreeSet<>();
+            requestDao.listByAccountAndStates(accountId, ResourceLimitRequestVO.State.Pending, ResourceLimitRequestVO.State.Approved)
+                    .forEach(request -> requestIds.add(request.getId()));
+            changeDao.listPendingAsksByAccount(accountId).forEach(ask -> requestIds.add(ask.getRequestId()));
+            for (long requestId : requestIds) {
+                ResourceLimitRequestVO request = requestDao.lockRow(requestId, true);
+                expireIfDue(request, owner, now);
+                cancelWaitingAsk(request, null, now);
+                if (request.getState() == ResourceLimitRequestVO.State.Pending || request.getState() == ResourceLimitRequestVO.State.Approved) {
+                    journal(request, ResourceLimitRequestChangeVO.Kind.Remove, null, now, null,
+                            open -> open.setState(ResourceLimitRequestVO.State.Cancelled));
+                }
+            }
+            return null;
+        });
+    }
+
+    /**
+     * Ends what no transition leaves but a failed removal or a server that does not know the journal can: what a removed
+     * account has open, and Asks that wait but are not decided.
+     */
+    private void closeLeftovers() {
+        Set<Long> accountIds = new TreeSet<>();
+        for (ResourceLimitRequestVO.State open : Arrays.asList(ResourceLimitRequestVO.State.Pending, ResourceLimitRequestVO.State.Approved)) {
+            requestDao.listByState(open).forEach(request -> accountIds.add(request.getAccountId()));
+        }
+        Map<Long, Long> undecidable = new TreeMap<>();
+        for (ResourceLimitRequestChangeVO ask : changeDao.listPendingAsks()) {
+            ResourceLimitRequestVO request = requestOf(ask.getRequestId());
+            accountIds.add(request.getAccountId());
+            if (!isDecidable(ask, request)) {
+                undecidable.put(request.getId(), request.getAccountId());
+            }
+        }
+        for (long accountId : accountIds) {
+            if (accountDao.findById(accountId) == null) {
+                undecidable.values().removeIf(id -> id == accountId);
+                try {
+                    closeRequestsOfRemoved(accountId);
+                } catch (RuntimeException e) {
+                    logger.warn("Cancelling the open resource limit requests of removed Account {} failed: {}", accountId, e.getMessage(), e);
+                }
+            }
+        }
+        undecidable.forEach((requestId, accountId) -> {
+            try {
+                inTransaction(status -> {
+                    lockAccount(accountId);
+                    endUndecidableAsk(requestOf(requestId), now());
+                    return null;
+                });
+            } catch (RuntimeException e) {
+                logger.warn("Cancelling the change that waits on resource limit request {} failed: {}", requestId, e.getMessage(), e);
+            }
+        });
     }
 
     protected ConfigKeyScheduledExecutionWrapper sweepRunner(ScheduledExecutorService executor) {
@@ -935,7 +1754,7 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
             }
             CallContext.register(accountManager.getSystemUser(), accountManager.getSystemAccount());
             try {
-                sweep(now());
+                sweep();
             } finally {
                 CallContext.unregister();
                 lock.unlock();
@@ -947,11 +1766,12 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
 
     /**
      * Expires the grants past their expiry, writes every account's limits from its grants and the defaults as they are
-     * now, and sends the expiry warnings that are due. Running Instances are left alone.
+     * now, ends what was left open and cannot be decided, and sends the expiry warnings that are due. Running Instances are
+     * left alone.
      */
-    protected void sweep(Date now) {
+    protected void sweep() {
         try {
-            reportUnsizedGpuTypes(now);
+            reportUnsizedGpuTypes(now());
         } catch (RuntimeException e) {
             logger.warn("Checking the GPU types of the resource limit grants failed: {}", e.getMessage(), e);
         }
@@ -962,13 +1782,9 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
             try {
                 inTransaction(status -> {
                     lockAccount(account.getId());
+                    Date now = now();
                     for (ResourceLimitRequestVO grant : requestDao.listByAccountAndStates(account.getId(), ResourceLimitRequestVO.State.Approved)) {
-                        if (expired(grant, now)) {
-                            grant.setState(ResourceLimitRequestVO.State.Expired);
-                            requestDao.update(grant.getId(), grant);
-                            recordEvent(User.UID_SYSTEM, account, EventTypes.EVENT_RESOURCE_LIMIT_REQUEST_EXPIRE,
-                                    String.format("Resource limit grant %s expired", grant.getUuid()));
-                        }
+                        expireIfDue(grant, account, now);
                     }
                     writeLimits(account, now);
                     return null;
@@ -977,7 +1793,12 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
                 logger.warn("Expiring the grants and writing the limits of Account {} failed: {}", account, e.getMessage(), e);
             }
         }
-        sendExpiryWarnings(now);
+        try {
+            closeLeftovers();
+        } catch (RuntimeException e) {
+            logger.warn("Looking for resource limit requests and changes that were left open failed: {}", e.getMessage(), e);
+        }
+        sendExpiryWarnings(now());
     }
 
     /** @return the days of {@code resource.request.expiry.warning.days}, ascending */
@@ -1022,6 +1843,7 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
                     lockAccount(owner.getId());
                     ResourceLimitRequestVO current = requestDao.findById(grant.getId());
                     if (current.getState() != ResourceLimitRequestVO.State.Approved
+                            || !grant.getApprovedExpiry().equals(current.getApprovedExpiry())
                             || (current.getExpiryWarningDays() != null && current.getExpiryWarningDays() <= due)) {
                         return null;
                     }
@@ -1048,88 +1870,135 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
         return date == null ? "no end" : MAIL_DATE.format(date.toInstant().atZone(expiryZone()));
     }
 
+    private String describe(Values values) {
+        return describe(values.cpu, values.memoryMib, values.storageGib, values.gpus, values.expiry);
+    }
+
     private String describe(long cpu, long memory, long storage, Map<String, Long> gpus, Date expiry) {
         return String.format("cpu %d, memory %d MiB, storage %d GiB, gpu %s, until %s", cpu, memory, storage, gpus.isEmpty() ? "none" : gpus, formatted(expiry));
     }
 
-    /**
-     * The approvers of a request are the accounts that the API checkers let call {@link #APPROVE_API} and that have access
-     * to the requesting account; they follow the role rules, whatever the account type.
-     */
-    protected List<Account> approversOf(Account owner) {
-        List<Account> approvers = new ArrayList<>();
-        for (AccountVO account : accountDao.listAll()) {
-            if (account.getState() != Account.State.ENABLED || account.getId() == Account.ACCOUNT_ID_SYSTEM || account.getId() == owner.getId()) {
-                continue;
-            }
-            try {
-                accountManager.checkApiAccess(account, APPROVE_API);
-                accountManager.checkAccess(account, null, true, owner);
-            } catch (PermissionDeniedException e) {
-                continue;
-            }
-            approvers.add(account);
-        }
-        return approvers;
+    private void mailChangeApproved(ResourceLimitRequestChangeVO ask, Account owner) {
+        mailChanged(Notice.CHANGE_APPROVED, ask, owner);
     }
 
-    private void mailApprovers(ResourceLimitRequestVO request, Account owner) {
-        String subject = String.format("Resource limit request %s from Account %s", request.getUuid(), owner.getAccountName());
-        if (smtpUnset(subject)) {
-            return;
-        }
-        String body = String.format("Account %s asks for %s.%nReason: %s%n%nApprove, adjust or reject it on the resource limit request page.%n",
-                owner.getAccountName(), describe(request.getCpu(), request.getMemoryMib(), request.getStorageGib(), request.getGpus(),
-                        request.getRequestedExpiry()), StringUtils.defaultString(request.getReason(), "none given"));
-        mail(recipientsOf(approversOf(owner)), subject, body);
+    private void mailAmended(ResourceLimitRequestChangeVO change, Account owner) {
+        mailChanged(Notice.AMENDED, change, owner);
     }
 
-    private void mailDecision(ResourceLimitRequestVO request, Account owner) {
-        boolean granted = request.getState() != ResourceLimitRequestVO.State.Rejected;
-        String quota = granted ? quotaForMail(request.getApprovedCpu(), request.getApprovedMemoryMib(), request.getApprovedStorageGib(),
-                request.getApprovedGpus(), request.getApprovedExpiry())
-                : quotaForMail(request.getCpu(), request.getMemoryMib(), request.getStorageGib(), request.getGpus(), request.getRequestedExpiry());
-        String subject;
-        String korean;
-        String quotaLabel;
-        String next;
-        String english;
-        switch (request.getState()) {
+    private void mailChanged(Notice notice, ResourceLimitRequestChangeVO change, Account owner) {
+        boolean hadGrant = change.getBeforeState() == ResourceLimitRequestVO.State.Approved;
+        String before = hadGrant ? beforeForMail(change) : "이 신청으로 적용 중인 쿼터 없음";
+        String after = quotaForMail(change.getAfterApprovedCpu(), change.getAfterApprovedMemoryMib(), change.getAfterApprovedStorageGib(),
+                change.getAfterApprovedGpus(), change.getAfterApprovedExpiry());
+        NoticeText text = textOf(notice);
+        boolean lowers = hadGrant && lowers(change);
+        String english = text.english + (lowers ? " " + OVER_PRESENT_QUOTA_ENGLISH : hadGrant ? "" : " There was nothing in force from this request before.");
+        notifyAccount(owner, text.subject, bodyOf(text, String.format("- 변경 전: %s\n- 변경 후: %s", before, after), change.getComment(),
+                lowers ? text.next + " " + OVER_PRESENT_QUOTA : text.next, english));
+    }
+
+    private void mailChangeRejected(ResourceLimitRequestChangeVO ask, Account owner) {
+        NoticeText text = textOf(Notice.CHANGE_REJECTED);
+        String asked = quotaForMail(ask.getAskedCpu(), ask.getAskedMemoryMib(), ask.getAskedStorageGib(), ask.getAskedGpus(), ask.getAskedExpiry());
+        String stays = String.format("쿼터 신청은 %s 상태 그대로", nameForMail(ask.getBeforeState()))
+                + (ask.getBeforeState() == ResourceLimitRequestVO.State.Approved
+                        ? String.format("이며, 지금 쿼터(%s)를 계속 사용할 수 있습니다. ", beforeForMail(ask)) : "입니다. ");
+        notifyAccount(owner, text.subject, bodyOf(text, "- 신청 내용: " + asked, ask.getComment(), stays + text.next,
+                text.english + String.format(" Your quota request stays %s.", ask.getBeforeState().toString().toLowerCase(Locale.ROOT))));
+    }
+
+    private String beforeForMail(ResourceLimitRequestChangeVO change) {
+        return quotaForMail(change.getBeforeApprovedCpu(), change.getBeforeApprovedMemoryMib(), change.getBeforeApprovedStorageGib(),
+                change.getBeforeApprovedGpus(), change.getBeforeApprovedExpiry());
+    }
+
+    private static boolean lowers(ResourceLimitRequestChangeVO change) {
+        Map<String, Long> after = change.getAfterApprovedGpus();
+        return change.getAfterApprovedCpu() < change.getBeforeApprovedCpu() || change.getAfterApprovedMemoryMib() < change.getBeforeApprovedMemoryMib()
+                || change.getAfterApprovedStorageGib() < change.getBeforeApprovedStorageGib()
+                || change.getBeforeApprovedGpus().entrySet().stream().anyMatch(gpu -> after.getOrDefault(gpu.getKey(), 0L) < gpu.getValue());
+    }
+
+    private void mailDecision(Notice notice, ResourceLimitRequestVO request, Account owner) {
+        NoticeText text = textOf(notice);
+        String quota = notice == Notice.REJECTED
+                ? "- 신청 내용: " + quotaForMail(request.getCpu(), request.getMemoryMib(), request.getStorageGib(), request.getGpus(), request.getRequestedExpiry())
+                : "- 승인된 쿼터: " + grantForMail(request);
+        notifyAccount(owner, text.subject, bodyOf(text, quota, request.getComment(), text.next, text.english));
+    }
+
+    private void mailRevoked(ResourceLimitRequestVO request, Account owner, boolean askCancelled) {
+        NoticeText text = textOf(Notice.REVOKED);
+        notifyAccount(owner, text.subject, bodyOf(text, "- 회수된 쿼터: " + grantForMail(request), request.getComment(),
+                OVER_QUOTA + (askCancelled ? " 이 쿼터에 낸 변경 신청도 함께 취소되었습니다. " : " ") + text.next,
+                text.english + " " + OVER_QUOTA_ENGLISH + (askCancelled ? " The change you asked for was cancelled with it." : "")
+                        + " If you still need the quota, ask for a change of your request."));
+    }
+
+    private String grantForMail(ResourceLimitRequestVO request) {
+        return quotaForMail(request.getApprovedCpu(), request.getApprovedMemoryMib(), request.getApprovedStorageGib(), request.getApprovedGpus(),
+                request.getApprovedExpiry());
+    }
+
+    private static String bodyOf(NoticeText text, String quota, String comment, String next, String english) {
+        return text.opening + "\n\n" + quota + "\n" + (StringUtils.isBlank(comment) ? "" : "- 운영진 의견: " + comment.trim() + "\n") + "\n" + next + "\n\n"
+                + english;
+    }
+
+    /** Without a default: a notice without a text of its own fails, and is never told as another one. */
+    static NoticeText textOf(Notice notice) {
+        switch (notice) {
+            case APPROVED:
+                return new NoticeText("쿼터 신청이 승인되었습니다", "신청하신 쿼터가 승인되었습니다.", "이제 이 쿼터 안에서 인스턴스를 만들 수 있습니다.",
+                        "Your quota request was approved. You can now create instances within the quota above.");
+            case REJECTED:
+                return new NoticeText("쿼터 신청이 거부되었습니다", "신청하신 쿼터가 거부되었습니다.", "내용을 고쳐 변경 신청을 할 수 있습니다.",
+                        "Your quota request was rejected. You can ask for a change of it with other values.");
+            case REVOKED:
+                return new NoticeText("쿼터가 회수되었습니다", "승인되었던 쿼터가 회수되었습니다.", "계속 필요하면 변경 신청을 하세요.",
+                        "Your quota was revoked.");
+            case CHANGE_APPROVED:
+                return new NoticeText("쿼터 변경 신청이 승인되었습니다", "신청하신 쿼터 변경이 승인되었습니다.", "이제 변경된 쿼터 안에서 인스턴스를 만들 수 있습니다.",
+                        "Your quota change was approved. You can now create instances within the changed quota above.");
+            case CHANGE_REJECTED:
+                return new NoticeText("쿼터 변경 신청이 거부되었습니다", "신청하신 쿼터 변경이 거부되었습니다.", "내용을 고쳐 변경 신청을 새로 낼 수 있습니다.",
+                        "Your quota change request was rejected.");
+            case AMENDED:
+                return new NoticeText("쿼터가 변경되었습니다", "운영진이 쿼터를 변경했습니다.", "이제 변경된 쿼터 안에서 인스턴스를 만들 수 있습니다.",
+                        "An administrator changed your quota. You can now create instances within the changed quota above.");
+        }
+        throw new IllegalArgumentException("No text for " + notice);
+    }
+
+    static String nameForMail(ResourceLimitRequestVO.State state) {
+        switch (state) {
+            case Pending:
+                return "대기";
             case Approved:
-                subject = "쿼터 신청이 승인되었습니다";
-                korean = "신청하신 쿼터가 승인되었습니다.";
-                quotaLabel = "승인된 쿼터";
-                next = "이제 이 쿼터 안에서 인스턴스를 만들 수 있습니다.";
-                english = "Your quota request was approved. You can now create instances within the quota above.";
-                break;
+                return "승인";
             case Rejected:
-                subject = "쿼터 신청이 거절되었습니다";
-                korean = "신청하신 쿼터가 거절되었습니다.";
-                quotaLabel = "신청 내용";
-                next = "내용을 수정해 다시 신청할 수 있습니다.";
-                english = "Your quota request was rejected. You can change it and apply again.";
-                break;
-            default:
-                subject = "쿼터가 회수되었습니다";
-                korean = "승인되었던 쿼터가 회수되었습니다.";
-                quotaLabel = "회수된 쿼터";
-                next = "남은 쿼터를 넘는 인스턴스는 정지된 뒤 다시 시작할 수 없습니다. 계속 필요하면 다시 신청하세요.";
-                english = "Your quota was revoked. Instances over the remaining quota cannot start again once they stop.";
+                return "거부";
+            case Cancelled:
+                return "취소";
+            case Expired:
+                return "만료";
+            case Revoked:
+                return "회수";
         }
-        StringBuilder body = new StringBuilder(korean).append("\n\n- ").append(quotaLabel).append(": ").append(quota).append('\n');
-        if (StringUtils.isNotBlank(request.getComment())) {
-            body.append("- 운영진 의견: ").append(request.getComment().trim()).append('\n');
-        }
-        notifyAccount(owner, subject, body.append('\n').append(next).append("\n\n").append(english).toString());
+        throw new IllegalArgumentException("No name for " + state);
     }
 
     private void mailExpiryWarning(ResourceLimitRequestVO grant, Account owner, int days) {
         String quota = quotaForMail(grant.getApprovedCpu(), grant.getApprovedMemoryMib(), grant.getApprovedStorageGib(), grant.getApprovedGpus(),
                 grant.getApprovedExpiry());
+        boolean asked = changeDao.findPendingAsk(grant.getId()) != null;
         notifyAccount(owner, String.format("쿼터가 %d일 안에 만료됩니다", days), String.format("쿼터가 %s에 만료됩니다.\n\n- 만료되는 쿼터: %s\n\n"
-                + "그 뒤에는 남은 쿼터를 넘는 인스턴스를 시작할 수 없습니다. 계속 사용하려면 그 전에 다시 신청하세요.\n\n"
-                + "Your quota ends at the time above. Instances over the remaining quota cannot start after that; to keep it, request it again before then.",
-                formatted(grant.getApprovedExpiry()), quota));
+                + "그 뒤에는 남은 쿼터를 넘는 인스턴스를 시작할 수 없습니다. %s\n\n"
+                + "Your quota ends at the time above. Instances over the remaining quota cannot start after that%s",
+                formatted(grant.getApprovedExpiry()), quota,
+                asked ? "이 쿼터에 낸 변경 신청이 결정을 기다리고 있습니다." : "계속 사용하려면 그 전에 변경 신청을 하세요.",
+                asked ? ". Your change request is waiting for a decision." : "; to keep it, ask for a change of your request before then."));
     }
 
     /** The items that are not zero, as "vCPU 4개, 메모리 8GiB, 2027-01-31까지". */
@@ -1154,9 +2023,7 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
         if (smtpUnset(subject)) {
             return;
         }
-        List<Account> accounts = new ArrayList<>();
-        accounts.add(account);
-        mail(recipientsOf(accounts), String.format("[%s] %s", MAIL_NAME, subject),
+        mail(recipientsOf(account), String.format("[%s] %s", MAIL_NAME, subject),
                 String.format("안녕하세요, %s입니다.%n%n%s%n%n%s%n문의: %s%n", MAIL_NAME, body, MAIL_LINK, MAIL_CONTACT));
     }
 
@@ -1169,14 +2036,12 @@ public class ResourceLimitRequestServiceImpl extends ManagerBase implements Reso
         return true;
     }
 
-    private Set<MailAddress> recipientsOf(List<Account> accounts) {
+    private Set<MailAddress> recipientsOf(Account account) {
         Set<MailAddress> recipients = new LinkedHashSet<>();
-        for (Account account : accounts) {
-            for (UserVO user : userDao.listByAccount(account.getId())) {
-                if (user.getRemoved() == null && user.getState() == Account.State.ENABLED && StringUtils.isNotBlank(user.getEmail())) {
-                    recipients.add(new MailAddress(user.getEmail().trim(), StringUtils.trimToEmpty(String.format("%s %s",
-                            StringUtils.defaultString(user.getFirstname()), StringUtils.defaultString(user.getLastname())))));
-                }
+        for (UserVO user : userDao.listByAccount(account.getId())) {
+            if (user.getRemoved() == null && user.getState() == Account.State.ENABLED && StringUtils.isNotBlank(user.getEmail())) {
+                recipients.add(new MailAddress(user.getEmail().trim(), StringUtils.trimToEmpty(String.format("%s %s",
+                        StringUtils.defaultString(user.getFirstname()), StringUtils.defaultString(user.getLastname())))));
             }
         }
         return recipients;

@@ -44,8 +44,8 @@ const warned = (days, expirywarningdays = 7, id = 'r-warned') => ({
   approvedexpiry: new Date(Date.parse(mockData.now) + days * 24 * 60 * 60 * 1000).toISOString()
 })
 
-const answers = ({ approved = [], pending = [] }) => (command, params) => {
-  const list = params.state === 'Approved' ? approved : pending
+const answers = ({ approved = [] }) => (command, params) => {
+  const list = params.state === 'Approved' ? approved : []
   return Promise.resolve({ listresourcelimitrequestsresponse: { count: list.length, resourcelimitrequest: list } })
 }
 
@@ -70,14 +70,14 @@ describe('Components > Header > ResourceLimitExpiryBanner.vue', () => {
     jest.restoreAllMocks()
   })
 
-  it('warns of a grant the server has warned of, and offers to renew it', async () => {
+  it('warns of a grant the server has warned of, and offers to ask for a change of it', async () => {
     const wrapper = await mountBanner({ approved: [warned(7)] })
 
     const text = wrapper.find('.resource-limit-expiry-banner').text()
     expect(text).toContain('The grant of 8 vCPU, 32 GiB RAM, 500 GiB storage, a100-40g × 2 ends on 2026-10-27 (in 7 days).')
-    const renew = wrapper.find('a.expiry-renew')
-    expect(renew.text()).toBe('Renew')
-    expect(renew.attributes('href')).toContain('renew=r-warned')
+    const link = wrapper.find('a.expiry-change')
+    expect(link.text()).toBe('Request a change')
+    expect(link.attributes('href')).toContain('change=r-warned')
     wrapper.unmount()
   })
 
@@ -97,11 +97,32 @@ describe('Components > Header > ResourceLimitExpiryBanner.vue', () => {
     wrapper.unmount()
   })
 
-  it('does not offer a second request while one is waiting for a decision', async () => {
-    const wrapper = await mountBanner({ approved: [warned(7)], pending: [mockData.pending] })
+  it('offers no change of the grant whose change waits, and says so, and still offers it for the others', async () => {
+    const asked = { ...warned(7, 7, 'r-asked'), pendingchange: mockData.ask }
+    const wrapper = await mountBanner({ approved: [asked, { ...warned(5, 7, 'r-other'), approvedcpu: 32 }] })
 
-    expect(wrapper.find('a.expiry-renew').exists()).toBe(false)
-    expect(wrapper.find('.resource-limit-expiry-banner').text()).toContain('A renewal request is waiting for a decision.')
+    const notices = wrapper.findAll('.ant-alert')
+    expect(notices).toHaveLength(2)
+    expect(notices[0].find('a.expiry-change').exists()).toBe(false)
+    expect(notices[0].text()).toContain('A change is waiting for a decision.')
+    expect(notices[1].find('a.expiry-change').attributes('href')).toContain('change=r-other')
+    wrapper.unmount()
+  })
+
+  it('offers the change while a new request waits, which does not replace the grant', async () => {
+    const wrapper = await mountBanner({ approved: [warned(7)] })
+
+    expect(getAPI.mock.calls.map(([, params]) => params)).toEqual([{ state: 'Approved' }])
+    expect(wrapper.find('a.expiry-change').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('warns without a link where the role cannot ask for a change', async () => {
+    const { createResourceLimitRequestChange, ...apis } = mockData.userApis
+    const wrapper = await mountBanner({ approved: [warned(7)] }, apis)
+
+    expect(wrapper.find('.expiry-notice').exists()).toBe(true)
+    expect(wrapper.find('a.expiry-change').exists()).toBe(false)
     wrapper.unmount()
   })
 

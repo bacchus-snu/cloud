@@ -44,12 +44,20 @@ public class RevokeResourceLimitRequestCmd extends BaseCmd {
     @Parameter(name = ResourceLimitRequestService.REASON, type = CommandType.STRING, length = 1024, description = "Why; the Account is told")
     private String reason;
 
+    @Parameter(name = ResourceLimitRequestService.REVISION, type = CommandType.LONG, since = "4.23.0.101",
+            description = "The revision of the request that the decision is made on; when given, a request that has changed since is left as it is")
+    private Long revision;
+
     public Long getId() {
         return id;
     }
 
     public String getReason() {
         return reason;
+    }
+
+    public Long getRevision() {
+        return revision;
     }
 
     @Override
@@ -60,7 +68,7 @@ public class RevokeResourceLimitRequestCmd extends BaseCmd {
 
     @Override
     public void execute() {
-        ResourceLimitRequestVO request = resourceLimitRequestService.revokeRequest(id, reason);
+        ResourceLimitRequestVO request = resourceLimitRequestService.revokeRequest(id, revision, reason);
         ResourceLimitRequestResponse response = resourceLimitRequestService.createResponse(request);
         response.setResponseName(getCommandName());
         setResponseObject(response);

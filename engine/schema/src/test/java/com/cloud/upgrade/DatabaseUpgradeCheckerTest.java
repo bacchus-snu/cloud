@@ -53,6 +53,7 @@ import com.cloud.upgrade.dao.Upgrade42040to42100;
 import com.cloud.upgrade.dao.Upgrade42200to42210;
 import com.cloud.upgrade.dao.Upgrade42210to42300;
 import com.cloud.upgrade.dao.Upgrade42300to4230100;
+import com.cloud.upgrade.dao.Upgrade4230100to4230101;
 import com.cloud.upgrade.dao.Upgrade452to453;
 import com.cloud.upgrade.dao.Upgrade453to460;
 import com.cloud.upgrade.dao.Upgrade460to461;
@@ -447,6 +448,25 @@ public class DatabaseUpgradeCheckerTest {
         final DbUpgrade[] upgrades = checker.calculateUpgradePath(CloudStackVersion.parse("4.22.0.0"), CloudStackVersion.parse("4.23.0.100"));
 
         assertEquals(List.of(Upgrade42200to42210.class, Upgrade42210to42300.class, Upgrade42300to4230100.class), upgradeClasses(upgrades));
+    }
+
+    @Test
+    public void upgradeFrom4230100To4230101RunsOneStep() {
+        final CloudStackVersion currentVersion = CloudStackVersion.parse("4.23.0.101");
+
+        final DatabaseUpgradeChecker checker = new DatabaseUpgradeChecker();
+        final DbUpgrade[] upgrades = checker.calculateUpgradePath(CloudStackVersion.parse("4.23.0.100"), currentVersion);
+
+        assertEquals(List.of(Upgrade4230100to4230101.class), upgradeClasses(upgrades));
+        assertEquals(currentVersion.toString(), upgrades[0].getUpgradedVersion());
+    }
+
+    @Test
+    public void upgradeFrom4230To4230101RunsBothStepsInOrder() {
+        final DatabaseUpgradeChecker checker = new DatabaseUpgradeChecker();
+        final DbUpgrade[] upgrades = checker.calculateUpgradePath(CloudStackVersion.parse("4.23.0.0"), CloudStackVersion.parse("4.23.0.101"));
+
+        assertEquals(List.of(Upgrade42300to4230100.class, Upgrade4230100to4230101.class), upgradeClasses(upgrades));
     }
 
     private static List<Class<? extends DbUpgrade>> upgradeClasses(DbUpgrade[] upgrades) {

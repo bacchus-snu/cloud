@@ -1,0 +1,68 @@
+[
+  {
+    "case": "larger values raise the quota",
+    "baseline": {"cpu": 2, "memory": 4096, "storage": 20, "gpu": {"a6000": 0}},
+    "values": {"cpu": 16, "memory": 32768, "storage": 200, "gpu": {"a6000": 1}},
+    "ifapproved": {"cpu": 16, "memory": 32768, "storage": 200, "gpu": {"a6000": 1}}
+  },
+  {
+    "case": "smaller values do not lower what the baseline gives",
+    "baseline": {"cpu": 16, "memory": 32768, "storage": 200, "gpu": {"a6000": 2}},
+    "values": {"cpu": 2, "memory": 4096, "storage": 20, "gpu": {"a6000": 1}},
+    "ifapproved": {"cpu": 16, "memory": 32768, "storage": 200, "gpu": {"a6000": 2}}
+  },
+  {
+    "case": "each item by itself, and never a sum",
+    "baseline": {"cpu": 8, "memory": 65536, "storage": 100, "gpu": {"a6000": 1, "a100-40g": 0}},
+    "values": {"cpu": 16, "memory": 32768, "storage": 100, "gpu": {"a6000": 1, "a100-40g": 2}},
+    "ifapproved": {"cpu": 16, "memory": 65536, "storage": 100, "gpu": {"a6000": 1, "a100-40g": 2}}
+  },
+  {
+    "case": "an unlimited baseline stays unlimited",
+    "baseline": {"cpu": -1, "memory": -1, "storage": -1, "gpu": {"a6000": -1}},
+    "values": {"cpu": 16, "memory": 32768, "storage": 200, "gpu": {"a6000": 4}},
+    "ifapproved": {"cpu": -1, "memory": -1, "storage": -1, "gpu": {"a6000": -1}}
+  },
+  {
+    "case": "unlimited values are unlimited",
+    "baseline": {"cpu": 2, "memory": 4096, "storage": 20, "gpu": {"a6000": 1}},
+    "values": {"cpu": -1, "memory": -1, "storage": -1, "gpu": {"a6000": -1}},
+    "ifapproved": {"cpu": -1, "memory": -1, "storage": -1, "gpu": {"a6000": -1}}
+  },
+  {
+    "case": "unlimited is larger than zero and than itself",
+    "baseline": {"cpu": -1, "memory": 0, "storage": -1, "gpu": {"a6000": 0}},
+    "values": {"cpu": 0, "memory": -1, "storage": -1, "gpu": {"a6000": -1}},
+    "ifapproved": {"cpu": -1, "memory": -1, "storage": -1, "gpu": {"a6000": -1}}
+  },
+  {
+    "case": "zero values change nothing",
+    "baseline": {"cpu": 2, "memory": 4096, "storage": 20, "gpu": {"a6000": 1}},
+    "values": {"cpu": 0, "memory": 0, "storage": 0, "gpu": {"a6000": 0}},
+    "ifapproved": {"cpu": 2, "memory": 4096, "storage": 20, "gpu": {"a6000": 1}}
+  },
+  {
+    "case": "zero on both sides",
+    "baseline": {"cpu": 0, "memory": 0, "storage": 0, "gpu": {"a6000": 0}},
+    "values": {"cpu": 0, "memory": 0, "storage": 0, "gpu": {"a6000": 0}},
+    "ifapproved": {"cpu": 0, "memory": 0, "storage": 0, "gpu": {"a6000": 0}}
+  },
+  {
+    "case": "a GPU type that the values leave out stays as the baseline has it",
+    "baseline": {"cpu": 2, "memory": 4096, "storage": 20, "gpu": {"a6000": 1, "a100-40g": 2}},
+    "values": {"cpu": 4, "memory": 0, "storage": 0, "gpu": {"a6000": 3}},
+    "ifapproved": {"cpu": 4, "memory": 4096, "storage": 20, "gpu": {"a6000": 3, "a100-40g": 2}}
+  },
+  {
+    "case": "a GPU type that the baseline does not have has no offering and counts nothing",
+    "baseline": {"cpu": 2, "memory": 4096, "storage": 20, "gpu": {"a6000": 1}},
+    "values": {"cpu": 4, "memory": 0, "storage": 0, "gpu": {"h100": 2}},
+    "ifapproved": {"cpu": 4, "memory": 4096, "storage": 20, "gpu": {"a6000": 1}}
+  },
+  {
+    "case": "no GPU type on either side",
+    "baseline": {"cpu": 2, "memory": 4096, "storage": 20, "gpu": {}},
+    "values": {"cpu": 4, "memory": 8192, "storage": 10, "gpu": {}},
+    "ifapproved": {"cpu": 4, "memory": 8192, "storage": 20, "gpu": {}}
+  }
+]

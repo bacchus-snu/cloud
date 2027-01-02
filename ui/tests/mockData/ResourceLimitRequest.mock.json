@@ -4,6 +4,9 @@
     "listResourceLimitRequests": {},
     "createResourceLimitRequest": {},
     "cancelResourceLimitRequest": {},
+    "createResourceLimitRequestChange": {},
+    "cancelResourceLimitRequestChange": {},
+    "listResourceLimitRequestChanges": {},
     "listResourceLimits": {}
   },
   "approverApis": {
@@ -12,7 +15,11 @@
     "cancelResourceLimitRequest": {},
     "approveResourceLimitRequest": {},
     "rejectResourceLimitRequest": {},
-    "revokeResourceLimitRequest": {}
+    "revokeResourceLimitRequest": {},
+    "listResourceLimitRequestChanges": {},
+    "approveResourceLimitRequestChange": {},
+    "rejectResourceLimitRequestChange": {},
+    "amendResourceLimitRequest": {}
   },
   "features": {
     "resourcelimitrequestallowed": true,
@@ -51,7 +58,10 @@
     "gpu": { "a100-40g": 4 },
     "expiry": "2026-12-31T14:59:59+0000",
     "reason": "thesis experiments",
-    "created": "2026-10-19T05:00:00+0000"
+    "created": "2026-10-19T05:00:00+0000",
+    "revision": 0,
+    "effective": { "cpu": 8, "memory": 32768, "storage": 500, "gpu": { "a100-40g": 2, "a6000": 0 } },
+    "baseline": { "cpu": 8, "memory": 32768, "storage": 500, "gpu": { "a100-40g": 2, "a6000": 0 } }
   },
   "approved": {
     "id": "r-approved",
@@ -74,7 +84,8 @@
     "approver": "bacchus",
     "decided": "2026-09-01T02:00:00+0000",
     "comment": "half for now",
-    "created": "2026-08-30T05:00:00+0000"
+    "created": "2026-08-30T05:00:00+0000",
+    "revision": 1
   },
   "rejected": {
     "id": "r-rejected",
@@ -92,6 +103,94 @@
     "approver": "bacchus",
     "decided": "2026-08-20T02:00:00+0000",
     "comment": "ask for less",
-    "created": "2026-08-19T05:00:00+0000"
-  }
+    "created": "2026-08-19T05:00:00+0000",
+    "revision": 1
+  },
+  "ask": {
+    "id": "c-ask",
+    "requestid": "r-approved",
+    "kind": "Ask",
+    "state": "Pending",
+    "actor": "alice",
+    "created": "2026-10-19T06:00:00+0000",
+    "cpu": 32,
+    "memory": 32768,
+    "storage": 200,
+    "gpu": { "a100-40g": 1 },
+    "expiry": "2026-12-31T14:59:59+0000",
+    "reason": "one GPU is enough"
+  },
+  "effective": { "cpu": 8, "memory": 32768, "storage": 500, "gpu": { "a100-40g": 2, "a6000": 0 } },
+  "baseline": { "cpu": 2, "memory": 4096, "storage": 20, "gpu": { "a100-40g": 2, "a6000": 0 } },
+  "journal": [
+    {
+      "id": "c-1",
+      "requestid": "r-approved",
+      "kind": "Approve",
+      "state": "Recorded",
+      "actor": "bacchus",
+      "created": "2026-09-01T02:00:00+0000",
+      "comment": "half for now",
+      "beforestate": "Pending",
+      "beforecpu": 16,
+      "beforememory": 65536,
+      "beforestorage": 1000,
+      "beforegpu": { "a100-40g": 4 },
+      "beforeexpiry": "2026-12-31T14:59:59+0000",
+      "afterstate": "Approved",
+      "afterapprovedcpu": 8,
+      "afterapprovedmemory": 32768,
+      "afterapprovedstorage": 500,
+      "afterapprovedgpu": { "a100-40g": 2 },
+      "afterapprovedexpiry": "2026-11-30T14:59:59+0000"
+    },
+    {
+      "id": "c-2",
+      "requestid": "r-approved",
+      "kind": "Ask",
+      "state": "Rejected",
+      "actor": "alice",
+      "created": "2026-09-10T02:00:00+0000",
+      "cpu": 128,
+      "memory": 32768,
+      "storage": 500,
+      "gpu": {},
+      "expiry": "2026-11-30T14:59:59+0000",
+      "reason": "more cores",
+      "decider": "bacchus",
+      "decided": "2026-09-11T02:00:00+0000",
+      "comment": "too many",
+      "beforestate": "Approved",
+      "beforeapprovedcpu": 8,
+      "beforeapprovedmemory": 32768,
+      "beforeapprovedstorage": 500,
+      "beforeapprovedgpu": { "a100-40g": 2 },
+      "beforeapprovedexpiry": "2026-11-30T14:59:59+0000",
+      "afterstate": "Approved",
+      "afterapprovedcpu": 8,
+      "afterapprovedmemory": 32768,
+      "afterapprovedstorage": 500,
+      "afterapprovedgpu": { "a100-40g": 2 },
+      "afterapprovedexpiry": "2026-11-30T14:59:59+0000"
+    },
+    {
+      "id": "c-3",
+      "requestid": "r-approved",
+      "kind": "Expire",
+      "state": "Recorded",
+      "created": "2026-11-30T15:30:00+0000",
+      "beforestate": "Approved",
+      "beforeapprovedcpu": 8,
+      "beforeapprovedmemory": 32768,
+      "beforeapprovedstorage": 500,
+      "beforeapprovedgpu": { "a100-40g": 2 },
+      "beforeapprovedexpiry": "2026-11-30T14:59:59+0000",
+      "afterstate": "Expired",
+      "afterapprovedcpu": 8,
+      "afterapprovedmemory": 32768,
+      "afterapprovedstorage": 500,
+      "afterapprovedgpu": { "a100-40g": 2 },
+      "afterapprovedexpiry": "2026-11-30T14:59:59+0000"
+    }
+  ]
 }

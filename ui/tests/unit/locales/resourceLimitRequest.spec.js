@@ -20,7 +20,7 @@ import path from 'path'
 
 import en from '@public/locales/en.json'
 import ko from '@public/locales/ko_KR.json'
-import { STATES } from '@/utils/resourceLimitRequest'
+import { KINDS, STATES } from '@/utils/resourceLimitRequest'
 
 const root = path.resolve(__dirname, '../../..')
 const sources = [
@@ -32,8 +32,10 @@ const sources = [
   'src/views/resourcerequest/DecisionModal.vue',
   'src/views/resourcerequest/EffectiveQuota.vue',
   'src/views/resourcerequest/MyRequests.vue',
+  'src/views/resourcerequest/QuotaDifference.vue',
   'src/views/resourcerequest/RequestForm.vue',
   'src/views/resourcerequest/RequestGuide.vue',
+  'src/views/resourcerequest/RequestJournal.vue',
   'src/views/resourcerequest/RequestTable.vue',
   'src/views/resourcerequest/RequestValues.vue'
 ]
@@ -52,7 +54,10 @@ const literalKeys = () => {
 // Keys the pages assemble at run time.
 const computedKeys = () => [
   ...STATES.map(state => 'label.resource.limit.request.state.' + state.toLowerCase()),
-  ...['renew', 'cancel', 'giveup', 'approve', 'reject', 'revoke', 'history'].map(action => 'label.resource.limit.request.' + action),
+  ...['change', 'withdraw', 'cancel', 'giveup', 'approve', 'reject', 'amend', 'revoke', 'journal', 'account.requests'].map(action => 'label.resource.limit.request.' + action),
+  ...['cancel', 'giveup', 'giveup.waiting', 'withdraw', 'revoke', 'revoke.waiting'].map(action => 'message.resource.limit.request.confirm.' + action),
+  ...['all.zero', 'nothing.differs'].map(reason => 'message.resource.limit.request.' + reason),
+  ...KINDS.map(kind => 'label.resource.limit.request.kind.' + kind.toLowerCase()),
   ...['cpu', 'memory', 'storage', 'gpu'].map(kind => 'label.resource.limit.request.value.' + kind)
 ]
 
@@ -76,5 +81,33 @@ describe('Resource limit request strings', () => {
 
   it('name no product', () => {
     expect(keys.filter(key => /cloudstack|snucse|bacchus/i.test(en[key] + ko[key]))).toEqual([])
+  })
+
+  it('give the Korean names of the states, the actions and the views', () => {
+    const names = {
+      'change.waiting': '변경 대기',
+      change: '변경 신청',
+      withdraw: '변경 취소',
+      cancel: '신청 취소',
+      giveup: '반납',
+      new: '새 신청',
+      approve: '승인',
+      reject: '거부',
+      amend: '변경',
+      revoke: '회수',
+      journal: '이력',
+      'account.requests': '계정의 신청',
+      'filter.waiting': '결정 대기'
+    }
+    for (const [name, label] of Object.entries(names)) {
+      expect(ko['label.resource.limit.request.' + name]).toBe(label)
+    }
+  })
+
+  it('know no renewal beside a change', () => {
+    const own = (strings) => Object.keys(strings).filter(key => /^(label|message)\.resource\.limit\./.test(key))
+    expect(own(ko).filter(key => ko[key].includes('갱신'))).toEqual([])
+    expect(own(en).filter(key => /renew/i.test(en[key]))).toEqual([])
+    expect([...own(ko), ...own(en)].filter(key => /renew/.test(key))).toEqual([])
   })
 })

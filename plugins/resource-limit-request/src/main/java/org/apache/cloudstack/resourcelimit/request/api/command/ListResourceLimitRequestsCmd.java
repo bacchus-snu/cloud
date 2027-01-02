@@ -33,7 +33,7 @@ import org.apache.commons.lang3.StringUtils;
 
 import com.cloud.exception.InvalidParameterValueException;
 
-@APICommand(name = "listResourceLimitRequests", description = "Lists resource limit requests and the grants made of them, newest first",
+@APICommand(name = "listResourceLimitRequests", description = "Lists resource limit requests and the grants made of them, newest first unless waiting is true",
         responseObject = ResourceLimitRequestResponse.class, entityType = {}, requestHasSensitiveInfo = false, responseHasSensitiveInfo = false,
         authorized = {RoleType.Admin, RoleType.ResourceAdmin, RoleType.DomainAdmin, RoleType.User}, since = "4.23.0.100")
 public class ListResourceLimitRequestsCmd extends BaseListAccountResourcesCmd {
@@ -46,6 +46,22 @@ public class ListResourceLimitRequestsCmd extends BaseListAccountResourcesCmd {
 
     @Parameter(name = ApiConstants.STATE, type = CommandType.STRING, description = "Pending, Approved, Rejected, Cancelled, Expired or Revoked")
     private String state;
+
+    @Parameter(name = "waiting", type = CommandType.BOOLEAN, since = "4.23.0.101",
+            description = "If true, only what waits for a decision: pending requests and requests with a change that the Account asked for, the one that waits longest first")
+    private Boolean waiting;
+
+    @Parameter(name = "quotaviews", type = CommandType.BOOLEAN, since = "4.23.0.101",
+            description = "If true, each request that waits for a decision carries effective and baseline; a request listed by its ID always does. False by default")
+    private Boolean quotaViews;
+
+    public boolean isWaiting() {
+        return Boolean.TRUE.equals(waiting);
+    }
+
+    public boolean isQuotaViews() {
+        return Boolean.TRUE.equals(quotaViews);
+    }
 
     public Long getId() {
         return id;

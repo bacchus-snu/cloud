@@ -22,10 +22,16 @@ import java.util.TreeMap;
 
 import org.apache.cloudstack.api.response.ListResponse;
 import org.apache.cloudstack.resourcelimit.ResourceLimitGrantService;
+import org.apache.cloudstack.resourcelimit.request.api.command.AmendResourceLimitRequestCmd;
+import org.apache.cloudstack.resourcelimit.request.api.command.ApproveResourceLimitRequestChangeCmd;
 import org.apache.cloudstack.resourcelimit.request.api.command.ApproveResourceLimitRequestCmd;
+import org.apache.cloudstack.resourcelimit.request.api.command.CreateResourceLimitRequestChangeCmd;
 import org.apache.cloudstack.resourcelimit.request.api.command.CreateResourceLimitRequestCmd;
+import org.apache.cloudstack.resourcelimit.request.api.command.ListResourceLimitRequestChangesCmd;
 import org.apache.cloudstack.resourcelimit.request.api.command.ListResourceLimitRequestsCmd;
+import org.apache.cloudstack.resourcelimit.request.api.response.ResourceLimitRequestChangeResponse;
 import org.apache.cloudstack.resourcelimit.request.api.response.ResourceLimitRequestResponse;
+import org.apache.cloudstack.resourcelimit.request.vo.ResourceLimitRequestChangeVO;
 import org.apache.cloudstack.resourcelimit.request.vo.ResourceLimitRequestVO;
 
 import com.cloud.exception.InvalidParameterValueException;
@@ -33,7 +39,7 @@ import com.cloud.utils.component.PluggableService;
 
 /**
  * Requests of accounts for CPU, memory, storage and GPUs per GPU type, decided by the accounts whose role rules allow
- * {@link ResourceLimitGrantService#APPROVE_API}. Values are vCPUs and GPUs counted, memory in MiB and storage in GiB;
+ * approveResourceLimitRequest. Values are vCPUs and GPUs counted, memory in MiB and storage in GiB;
  * the storage is the one quota of volumes and snapshots together.
  */
 public interface ResourceLimitRequestService extends ResourceLimitGrantService, PluggableService {
@@ -47,10 +53,14 @@ public interface ResourceLimitRequestService extends ResourceLimitGrantService, 
     String EXPIRY = "expiry";
     String REASON = "reason";
     String COMMENT = "comment";
+    String REVISION = "revision";
 
     ResourceLimitRequestVO createRequest(CreateResourceLimitRequestCmd cmd);
 
     ListResponse<ResourceLimitRequestResponse> listRequests(ListResourceLimitRequestsCmd cmd);
+
+    /** The journal of a request, oldest first, for whoever may list the request. */
+    ListResponse<ResourceLimitRequestChangeResponse> listChanges(ListResourceLimitRequestChangesCmd cmd);
 
     ResourceLimitRequestVO cancelRequest(long id);
 
@@ -58,9 +68,25 @@ public interface ResourceLimitRequestService extends ResourceLimitGrantService, 
 
     ResourceLimitRequestVO rejectRequest(long id, String reason);
 
-    ResourceLimitRequestVO revokeRequest(long id, String reason);
+    /** @param revision the revision the decision is made on, or null to decide on the request as it is */
+    ResourceLimitRequestVO revokeRequest(long id, Long revision, String reason);
+
+    /** Asks for a change of a decided request of the caller's own account, in place of a change that still waits. */
+    ResourceLimitRequestChangeVO createChange(CreateResourceLimitRequestChangeCmd cmd);
+
+    /** Withdraws an Ask of the caller's own account that still waits. */
+    ResourceLimitRequestChangeVO cancelChange(long id);
+
+    ResourceLimitRequestChangeVO approveChange(ApproveResourceLimitRequestChangeCmd cmd);
+
+    ResourceLimitRequestChangeVO rejectChange(long id, Long revision, String reason);
+
+    /** Approves a decided request with other values or another expiry, whatever the decision was; not while an Ask waits. */
+    ResourceLimitRequestVO amendRequest(AmendResourceLimitRequestCmd cmd);
 
     ResourceLimitRequestResponse createResponse(ResourceLimitRequestVO request);
+
+    ResourceLimitRequestChangeResponse createChangeResponse(ResourceLimitRequestChangeVO change);
 
     /**
      * Reads a GPU count map parameter given as {@code gpu[i].type} and {@code gpu[i].count}.

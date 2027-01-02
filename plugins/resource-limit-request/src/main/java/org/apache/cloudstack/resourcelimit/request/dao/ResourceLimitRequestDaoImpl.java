@@ -17,6 +17,7 @@
 
 package org.apache.cloudstack.resourcelimit.request.dao;
 
+import java.util.Collection;
 import java.util.List;
 
 import javax.annotation.PostConstruct;
@@ -43,6 +44,8 @@ public class ResourceLimitRequestDaoImpl extends GenericDaoBase<ResourceLimitReq
     private SearchBuilder<ResourceLimitRequestVO> approvedWithExpirySearch;
     private SearchBuilder<ResourceLimitRequestVO> listSearch;
     private SearchBuilder<ResourceLimitRequestVO> domainTreeListSearch;
+    private SearchBuilder<ResourceLimitRequestVO> waitingSearch;
+    private SearchBuilder<ResourceLimitRequestVO> domainTreeWaitingSearch;
 
     @PostConstruct
     public void init() {
@@ -60,16 +63,23 @@ public class ResourceLimitRequestDaoImpl extends GenericDaoBase<ResourceLimitReq
         approvedWithExpirySearch.and("approvedExpiry", approvedWithExpirySearch.entity().getApprovedExpiry(), SearchCriteria.Op.NNULL);
         approvedWithExpirySearch.done();
 
-        listSearch = listSearchBuilder(false);
-        domainTreeListSearch = listSearchBuilder(true);
+        listSearch = listSearchBuilder(false, false);
+        domainTreeListSearch = listSearchBuilder(true, false);
+        waitingSearch = listSearchBuilder(false, true);
+        domainTreeWaitingSearch = listSearchBuilder(true, true);
     }
 
-    private SearchBuilder<ResourceLimitRequestVO> listSearchBuilder(boolean domainTree) {
+    private SearchBuilder<ResourceLimitRequestVO> listSearchBuilder(boolean domainTree, boolean waiting) {
         SearchBuilder<ResourceLimitRequestVO> sb = createSearchBuilder();
         sb.and("id", sb.entity().getId(), SearchCriteria.Op.EQ);
         sb.and("state", sb.entity().getState(), SearchCriteria.Op.EQ);
         sb.and("accountIds", sb.entity().getAccountId(), SearchCriteria.Op.IN);
         sb.and("domainId", sb.entity().getDomainId(), SearchCriteria.Op.EQ);
+        if (waiting) {
+            sb.and().op("waitingState", sb.entity().getState(), SearchCriteria.Op.EQ);
+            sb.or("askedRequestIds", sb.entity().getId(), SearchCriteria.Op.IN);
+            sb.cp();
+        }
         if (domainTree) {
             SearchBuilder<DomainVO> domainSearch = domainDao.createSearchBuilder();
             domainSearch.and("path", domainSearch.entity().getPath(), SearchCriteria.Op.LIKE);
@@ -104,9 +114,25 @@ public class ResourceLimitRequestDaoImpl extends GenericDaoBase<ResourceLimitReq
     @Override
     public Pair<List<ResourceLimitRequestVO>, Integer> search(Long id, ResourceLimitRequestVO.State state, List<Long> permittedAccounts, Long domainId,
             boolean recursive, Filter filter) {
+        return searchAndCount(listCriteria(listSearch, domainTreeListSearch, id, state, permittedAccounts, domainId, recursive), filter);
+    }
+
+    @Override
+    public List<ResourceLimitRequestVO> searchWaiting(Long id, ResourceLimitRequestVO.State state, List<Long> permittedAccounts, Long domainId,
+            boolean recursive, Collection<Long> askedRequestIds) {
+        SearchCriteria<ResourceLimitRequestVO> sc = listCriteria(waitingSearch, domainTreeWaitingSearch, id, state, permittedAccounts, domainId, recursive);
+        sc.setParameters("waitingState", ResourceLimitRequestVO.State.Pending);
+        if (!askedRequestIds.isEmpty()) {
+            sc.setParameters("askedRequestIds", askedRequestIds.toArray());
+        }
+        return listBy(sc);
+    }
+
+    private SearchCriteria<ResourceLimitRequestVO> listCriteria(SearchBuilder<ResourceLimitRequestVO> search, SearchBuilder<ResourceLimitRequestVO> domainTreeSearch,
+            Long id, ResourceLimitRequestVO.State state, List<Long> permittedAccounts, Long domainId, boolean recursive) {
         boolean byAccount = !permittedAccounts.isEmpty();
         boolean byDomainTree = !byAccount && domainId != null && recursive;
-        SearchCriteria<ResourceLimitRequestVO> sc = (byDomainTree ? domainTreeListSearch : listSearch).create();
+        SearchCriteria<ResourceLimitRequestVO> sc = (byDomainTree ? domainTreeSearch : search).create();
         if (id != null) {
             sc.setParameters("id", id);
         }
@@ -121,6 +147,6 @@ public class ResourceLimitRequestDaoImpl extends GenericDaoBase<ResourceLimitReq
         } else if (domainId != null) {
             sc.setParameters("domainId", domainId);
         }
-        return searchAndCount(sc, filter);
+        return sc;
     }
 }

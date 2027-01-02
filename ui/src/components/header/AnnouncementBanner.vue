@@ -16,7 +16,7 @@
 // under the License.
 
 <template>
-  <a-affix v-if="showBanner" class="announcement-banner-container">
+  <div v-if="showBanner" class="announcement-banner-container">
     <a-alert
       :type="bannerConfig.type || 'default'"
       :show-icon="bannerConfig.showIcon !== false"
@@ -29,7 +29,7 @@
         <div class="banner-content" v-html="sanitizedMessage" :style="[$store.getters.darkMode ? { color: 'rgba(255, 255, 255, 0.65)' } : { color: '#888' }]" />
       </template>
     </a-alert>
-  </a-affix>
+  </div>
 </template>
 
 <script>
@@ -130,8 +130,6 @@ export default {
 
 <style scoped>
 .announcement-banner-container {
-  z-index: 1000;
-  top: 0;
   margin: 0;
   width: 100%;
   justify-content: center;

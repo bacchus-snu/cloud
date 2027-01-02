@@ -22,11 +22,16 @@
     :model="form"
     :rules="rules"
     @finish="submit">
+    <template v-if="request">
+      <h3>{{ $t('label.resource.limit.request.change') }}</h3>
+      <p>{{ $t('message.resource.limit.request.change.help') }}</p>
+      <p v-if="request.pendingchange" class="request-form-replaces">{{ $t('message.resource.limit.request.change.replaces') }}</p>
+    </template>
     <request-guide />
     <a-row :gutter="16">
       <a-col :xs="24" :md="8">
         <a-form-item name="cpu" :label="$t('label.resource.limit.request.cpu')">
-          <a-input-number v-model:value="form.cpu" :min="0" :precision="0" style="width: 100%" />
+          <a-input-number ref="first" v-model:value="form.cpu" :min="0" :precision="0" style="width: 100%" />
           <div class="request-form-hint">{{ $t('message.resource.limit.request.cpu.help') }}</div>
         </a-form-item>
       </a-col>
@@ -60,14 +65,28 @@
         style="width: 100%" />
       <div class="request-form-hint">{{ $t('message.resource.limit.request.expiry.help', { timezone: policy.timezone }) }}</div>
     </a-form-item>
-    <a-form-item name="reason" :label="$t('label.reason')">
+    <a-form-item name="reason" :label="$t(request ? 'label.resource.limit.request.change.reason' : 'label.reason')">
       <!-- not lazy: a lazy textarea leaves the model behind the screen while a syllable is composed, and the re-render
            of its autoSize then writes the model back, which broke Korean syllables typed quickly on a phone -->
       <a-textarea :lazy="false" v-model:value="form.reason" :maxlength="1024" :autoSize="{ minRows: 2, maxRows: 6 }" />
     </a-form-item>
+    <quota-difference
+      :request="request || { effective: quota, baseline: quota }"
+      :values="values"
+      :expiry="form.expiry"
+      :expiryRequired="policy.required"
+      style="margin-bottom: 16px" />
+    <a-alert
+      v-if="lowering"
+      class="request-form-lowers"
+      type="info"
+      showIcon
+      :message="$t('message.resource.limit.request.change.lowers')"
+      style="margin-bottom: 16px" />
     <a-space>
-      <a-button type="primary" html-type="submit" :loading="loading">{{ $t('label.submit') }}</a-button>
+      <a-button type="primary" html-type="submit" :loading="loading" :disabled="unsendable !== null">{{ $t('label.submit') }}</a-button>
       <a-button @click="$emit('cancel')">{{ $t('label.cancel') }}</a-button>
+      <span v-if="unsendable" class="request-form-unsendable">{{ $t('message.resource.limit.request.' + unsendable) }}</span>
     </a-space>
   </a-form>
 </template>
@@ -75,12 +94,16 @@
 <script>
 import { postAPI } from '@/api'
 import eventBus from '@/config/eventBus'
-import { CHANGED_EVENT, expiryPolicy, formValuesOf, outsideExpiryWindow, requestParams } from '@/utils/resourceLimitRequest'
+import {
+  CHANGED_EVENT, changeParams, expiryPolicy, formValuesOf, lowers, memoryMibOf, outsideExpiryWindow, requestParams, unsendableOf
+} from '@/utils/resourceLimitRequest'
+import QuotaDifference from '@/views/resourcerequest/QuotaDifference'
 import RequestGuide from '@/views/resourcerequest/RequestGuide'
 
 export default {
   name: 'RequestForm',
   components: {
+    QuotaDifference,
     RequestGuide
   },
   props: {
@@ -91,9 +114,19 @@ export default {
     prefill: {
       type: Object,
       default: null
+    },
+    // The request to change, as listed by its ID; null for a new one.
+    request: {
+      type: Object,
+      default: null
+    },
+    // The quota now, from which a new request starts.
+    quota: {
+      type: Object,
+      default: () => ({})
     }
   },
-  emits: ['done', 'cancel'],
+  emits: ['done', 'cancel', 'refused'],
   data () {
     const policy = expiryPolicy(this.$store.getters.features)
     const values = this.prefill ? formValuesOf(this.prefill) : { cpu: 0, memoryGib: 0, storage: 0, gpu: {} }
@@ -102,7 +135,7 @@ export default {
       loading: false,
       form: {
         ...values,
-        expiry: policy.defaultDay,
+        expiry: this.prefill ? this.prefill.expiry : policy.defaultDay,
         reason: this.prefill ? (this.prefill.reason || '') : ''
       }
     }
@@ -110,6 +143,17 @@ export default {
   computed: {
     gpuKeys () {
       return [...new Set([...this.gpuTypes, ...Object.keys(this.form.gpu)])].sort()
+    },
+    values () {
+      return { cpu: this.form.cpu, memory: memoryMibOf(this.form.memoryGib), storage: this.form.storage, gpu: this.form.gpu }
+    },
+    unsendable () {
+      return unsendableOf({
+        request: this.request, values: this.values, expiry: this.form.expiry, expiryRequired: this.policy.required, timezone: this.policy.timezone
+      })
+    },
+    lowering () {
+      return this.request !== null && lowers(this.request, this.values, this.form.expiry, this.policy.timezone)
     },
     rules () {
       return {
@@ -129,18 +173,29 @@ export default {
       }
     }
   },
+  // The form stands above the list, whose lines may be far below it.
+  mounted () {
+    this.$refs.first.focus()
+    this.$el.scrollIntoView({ block: 'start' })
+  },
   methods: {
     disabledDate (current) {
       return outsideExpiryWindow(this.policy, current)
     },
     submit () {
+      if (this.unsendable) {
+        return
+      }
       this.loading = true
-      postAPI('createResourceLimitRequest', requestParams(this.form)).then(() => {
-        this.$message.success(this.$t('message.resource.limit.request.created'))
+      const sent = this.request
+        ? postAPI('createResourceLimitRequestChange', changeParams(this.request.id, this.form, this.request.revision))
+        : postAPI('createResourceLimitRequest', requestParams(this.form))
+      sent.then(() => {
+        this.$message.success(this.$t(this.request ? 'message.resource.limit.request.change.created' : 'message.resource.limit.request.created'))
         eventBus.emit(CHANGED_EVENT)
         this.$emit('done')
       }).catch(error => {
-        this.$notifyError(error)
+        this.$emit('refused', error)
       }).finally(() => {
         this.loading = false
       })
@@ -150,6 +205,11 @@ export default {
 </script>
 
 <style lang="less" scoped>
+// below the fixed header of the page
+.request-form {
+  scroll-margin-top: 72px;
+}
+
 .request-form-gpu-type {
   opacity: 0.65;
 }

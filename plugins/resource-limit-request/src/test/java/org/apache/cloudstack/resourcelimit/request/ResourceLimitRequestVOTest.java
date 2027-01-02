@@ -18,9 +18,11 @@
 package org.apache.cloudstack.resourcelimit.request;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 
 import java.util.Date;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -28,10 +30,13 @@ import java.util.TreeMap;
 import org.apache.cloudstack.resourcelimit.request.dao.ResourceLimitRequestDaoImpl;
 import org.apache.cloudstack.resourcelimit.request.vo.ResourceLimitRequestVO;
 import org.junit.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
+import com.cloud.domain.dao.DomainDaoImpl;
 import com.cloud.utils.Ternary;
 import com.cloud.utils.db.Attribute;
 import com.cloud.utils.db.GenericDaoBase;
+import com.cloud.utils.db.SearchCriteria;
 
 /**
  * A decision on a request reaches the database only as changes the DAO recorded on an entity it produced, and the
@@ -81,5 +86,41 @@ public class ResourceLimitRequestVOTest {
         assertEquals(Set.of("state", "approver_id", "decided_at", "comment"), changed.keySet());
         changed.remove("decided_at");
         assertEquals(expected, changed);
+    }
+
+    @Test
+    public void whatWasAskedIsWrittenWithTheChangeThatTakesEffect() {
+        ResourceLimitRequestVO request = new ResourceLimitRequestDaoImpl().createForUpdate(9L);
+        request.ask(4, 8192, 50, Map.of("a6000", 1L), "a larger model", new Date());
+        request.setExpiryWarningDays(null);
+
+        Map<String, Object> changed = changes(request);
+        assertEquals(Set.of("cpu", "memory_mib", "storage_gib", "gpus", "reason", "requested_expiry", "expiry_warning_days"), changed.keySet());
+        assertEquals("{\"a6000\":1}", changed.get("gpus"));
+    }
+
+    @Test
+    public void theWaitingSearchKeepsItsConditionTogetherBesideEachFilter() {
+        StringBuilder searched = new StringBuilder();
+        ResourceLimitRequestDaoImpl dao = new ResourceLimitRequestDaoImpl() {
+            @Override
+            public List<ResourceLimitRequestVO> listBy(SearchCriteria<ResourceLimitRequestVO> sc) {
+                searched.append(sc.getWhereClause().replaceAll("\\s+", " ").trim());
+                return List.of();
+            }
+        };
+        ReflectionTestUtils.setField(dao, "domainDao", new DomainDaoImpl());
+        dao.init();
+        String waits = "\\( resource_limit_request.state = \\? OR resource_limit_request.id IN \\(\\?,\\?\\) ?\\)";
+
+        dao.searchWaiting(null, null, List.of(), null, false, List.of(7L, 8L));
+        assertTrue(searched.toString(), searched.toString().matches(waits));
+        searched.setLength(0);
+        dao.searchWaiting(7L, ResourceLimitRequestVO.State.Approved, List.of(5L), null, false, List.of(7L, 8L));
+        assertTrue(searched.toString(), searched.toString().matches("resource_limit_request.id = \\? AND resource_limit_request.state = \\? AND "
+                + "resource_limit_request.account_id ?=\\? ?AND " + waits));
+        searched.setLength(0);
+        dao.searchWaiting(null, null, List.of(), 3L, false, List.of());
+        assertTrue(searched.toString(), searched.toString().matches("resource_limit_request.domain_id = \\? AND \\( resource_limit_request.state = \\? ?\\)"));
     }
 }

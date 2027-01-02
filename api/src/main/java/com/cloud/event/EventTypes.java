@@ -870,6 +870,11 @@ public class EventTypes {
     public static final String EVENT_RESOURCE_LIMIT_REQUEST_REVOKE = "RESOURCE.LIMIT.REQUEST.REVOKE";
     public static final String EVENT_RESOURCE_LIMIT_REQUEST_EXPIRE = "RESOURCE.LIMIT.REQUEST.EXPIRE";
     public static final String EVENT_RESOURCE_LIMIT_REQUEST_EXPIRING = "RESOURCE.LIMIT.REQUEST.EXPIRING";
+    public static final String EVENT_RESOURCE_LIMIT_REQUEST_CHANGE_CREATE = "RESOURCE.LIMIT.REQUEST.CHANGE.CREATE";
+    public static final String EVENT_RESOURCE_LIMIT_REQUEST_CHANGE_CANCEL = "RESOURCE.LIMIT.REQUEST.CHANGE.CANCEL";
+    public static final String EVENT_RESOURCE_LIMIT_REQUEST_CHANGE_APPROVE = "RESOURCE.LIMIT.REQUEST.CHANGE.APPROVE";
+    public static final String EVENT_RESOURCE_LIMIT_REQUEST_CHANGE_REJECT = "RESOURCE.LIMIT.REQUEST.CHANGE.REJECT";
+    public static final String EVENT_RESOURCE_LIMIT_REQUEST_AMEND = "RESOURCE.LIMIT.REQUEST.AMEND";
 
     // Management Server
     public static final String EVENT_MANAGEMENT_SERVER_REMOVE = "MANAGEMENT.SERVER.REMOVE";
@@ -1205,6 +1210,11 @@ public class EventTypes {
         entityEventDetails.put(EVENT_RESOURCE_LIMIT_REQUEST_REVOKE, Account.class);
         entityEventDetails.put(EVENT_RESOURCE_LIMIT_REQUEST_EXPIRE, Account.class);
         entityEventDetails.put(EVENT_RESOURCE_LIMIT_REQUEST_EXPIRING, Account.class);
+        entityEventDetails.put(EVENT_RESOURCE_LIMIT_REQUEST_CHANGE_CREATE, Account.class);
+        entityEventDetails.put(EVENT_RESOURCE_LIMIT_REQUEST_CHANGE_CANCEL, Account.class);
+        entityEventDetails.put(EVENT_RESOURCE_LIMIT_REQUEST_CHANGE_APPROVE, Account.class);
+        entityEventDetails.put(EVENT_RESOURCE_LIMIT_REQUEST_CHANGE_REJECT, Account.class);
+        entityEventDetails.put(EVENT_RESOURCE_LIMIT_REQUEST_AMEND, Account.class);
 
         // Host Out-of-band management
         entityEventDetails.put(EVENT_HOST_OUTOFBAND_MANAGEMENT_ENABLE, Host.class);

@@ -97,6 +97,7 @@ import com.cloud.upgrade.dao.Upgrade420to421;
 import com.cloud.upgrade.dao.Upgrade421to430;
 import com.cloud.upgrade.dao.Upgrade42210to42300;
 import com.cloud.upgrade.dao.Upgrade42300to4230100;
+import com.cloud.upgrade.dao.Upgrade4230100to4230101;
 import com.cloud.upgrade.dao.Upgrade430to440;
 import com.cloud.upgrade.dao.Upgrade431to440;
 import com.cloud.upgrade.dao.Upgrade432to440;
@@ -250,6 +251,7 @@ public class DatabaseUpgradeChecker implements SystemIntegrityChecker {
                 .next("4.22.0.0", new Upgrade42200to42210())
                 .next("4.22.1.0", new Upgrade42210to42300())
                 .next("4.23.0.0", new Upgrade42300to4230100())
+                .next("4.23.0.100", new Upgrade4230100to4230101())
                 .build();
     }
 

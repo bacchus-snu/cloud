@@ -322,9 +322,9 @@
       }
     }
 
-    tr.ant-table-expanded-row,
-    tr.ant-table-expanded-row:hover {
-      background-color: @dark-bgColor;
+    tr.ant-table-expanded-row > td,
+    tr.ant-table-expanded-row:hover > td {
+      background-color: @dark-bgColor !important;
     }
 
     &-placeholder {
@@ -966,6 +966,41 @@
       &-disabled > .ant-collapse-header > .arrow {
         color: @dark-text-color-1;
       }
+    }
+  }
+
+  .ant-drawer {
+    &-content {
+      background-color: @dark-secondary-bgColor;
+    }
+
+    &-header {
+      background-color: @dark-secondary-bgColor;
+      border-color: @dark-border-color;
+    }
+
+    &-footer {
+      border-color: @dark-border-color;
+    }
+
+    &-body, &-footer, &-title, &-close {
+      color: @dark-text-color-3;
+    }
+
+    &-close:hover {
+      color: @dark-text-color-4;
+    }
+  }
+
+  .ant-timeline {
+    color: @dark-text-color-3;
+
+    &-item-tail {
+      border-color: @dark-border-color;
+    }
+
+    &-item-head {
+      background-color: @dark-secondary-bgColor;
     }
   }
 

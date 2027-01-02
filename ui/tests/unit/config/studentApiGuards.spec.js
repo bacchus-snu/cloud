@@ -18,9 +18,21 @@
 import fs from 'fs'
 import path from 'path'
 
+import { flushPromises } from '@vue/test-utils'
+
+import mockAxios from '../../mock/mockAxios'
+import common from '../../common'
 import minimalUser from '../../mockData/MinimalUserApis.mock.json'
+import requestData from '../../mockData/ResourceLimitRequest.mock.json'
+import messages from '@public/locales/en.json'
+import { getAPI } from '@/api'
+import MyRequests from '@/views/resourcerequest/MyRequests'
 
 import { STUDENT_FILES, filesOf, sourceDirectory as src } from '../../common/studentFiles'
+
+jest.mock('axios', () => mockAxios)
+jest.mock('@/vue-app', () => ({ vueProps: { $localStorage: { set: jest.fn(), get: jest.fn(() => null) } } }))
+jest.mock('@/api', () => ({ getAPI: jest.fn(), postAPI: jest.fn() }))
 
 // A command outside the keep-list that a file names must be guarded by the caller's API list in the same file, or be
 // listed here with the reason the role never reaches the call. A guard is `'<command>' in <...>apis` or `apis.<command>`.
@@ -118,5 +130,50 @@ describe('the commands outside the student keep-list that the student-reachable 
         expect(minimalUser.apis).not.toContain(command)
       }
     }
+  })
+})
+
+describe('the buttons of a quota request whose change waits', () => {
+  const changeCommands = ['createResourceLimitRequestChange', 'cancelResourceLimitRequestChange', 'listResourceLimitRequestChanges']
+
+  beforeEach(() => {
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse(requestData.now))
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  const buttonsFor = async (apis) => {
+    getAPI.mockImplementation((command) => Promise.resolve(command === 'listResourceLimitRequests'
+      ? { listresourcelimitrequestsresponse: { count: 1, resourcelimitrequest: [{ ...requestData.approved, pendingchange: requestData.ask }] } }
+      : { listresourcelimitsresponse: {} }))
+    const wrapper = common.createFactory(MyRequests, {
+      router: common.createMockRouter(),
+      i18n: common.createMockI18n('en', { en: messages }),
+      store: common.createMockStore({ user: { apis: Object.fromEntries(apis.map(name => [name, {}])), features: requestData.features, info: {} } })
+    })
+    await flushPromises()
+    const labels = wrapper.findAll('.request-list tbody tr.ant-table-row button').map(button => button.text())
+    wrapper.unmount()
+    return labels
+  }
+
+  it('are all there for the minimal user role', async () => {
+    expect(await buttonsFor(minimalUser.apis)).toEqual(['Request a change', 'Withdraw change', 'Give up', 'History'])
+  })
+
+  it.each([
+    ['createResourceLimitRequestChange', 'Request a change'],
+    ['cancelResourceLimitRequestChange', 'Withdraw change'],
+    ['listResourceLimitRequestChanges', 'History']
+  ])('without %s leave out "%s"', async (command, label) => {
+    const labels = await buttonsFor(minimalUser.apis.filter(name => name !== command))
+    expect(labels).not.toContain(label)
+    expect(labels).toHaveLength(3)
+  })
+
+  it('without any of the three commands are those of the grant alone', async () => {
+    expect(await buttonsFor(minimalUser.apis.filter(name => !changeCommands.includes(name)))).toEqual(['Give up'])
   })
 })

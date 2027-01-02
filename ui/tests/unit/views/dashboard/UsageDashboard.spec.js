@@ -241,6 +241,19 @@ describe('dashboard of the minimal user role', () => {
     expect(notAllowed.find('.dashboard-requests').exists()).toBe(false)
   })
 
+  it('says beside the state of the latest request that a change of it waits', async () => {
+    const tags = (wrapper) => wrapper.find('.dashboard-requests').findAll('.ant-tag').map(tag => tag.text())
+    const plain = await mountDashboard({ locale: 'ko_KR' })
+    expect(tags(plain)).toEqual(['대기 중'])
+    plain.unmount()
+
+    Object.assign(requests[0], { state: 'Approved', pendingchange: { id: 'c-1', kind: 'Ask', state: 'Pending' } })
+    const waiting = await mountDashboard({ locale: 'ko_KR' })
+    Object.assign(requests[0], { state: 'Pending', pendingchange: undefined })
+    expect(tags(waiting)).toEqual(['승인됨', '변경 대기'])
+    waiting.unmount()
+  })
+
   it('the limits page shows the same rows and the one storage quota', async () => {
     const router = common.createMockRouter([{ name: 'account', path: '/account/:id', meta: { name: 'account' }, component: {} }])
     router.push('/account/a-1')

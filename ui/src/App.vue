@@ -25,14 +25,23 @@
 
 <script>
 import enUS from 'ant-design-vue/lib/locale-provider/en_US'
+import koKR from 'ant-design-vue/lib/locale-provider/ko_KR'
+import 'dayjs/locale/ko'
 import { AppDeviceEnquire } from '@/utils/mixin'
+
+// The strings of the widgets themselves, by the language of the UI; English for a language that is not here.
+const WIDGET_LOCALES = { ko_KR: koKR }
 
 export default {
   mixins: [AppDeviceEnquire],
   data () {
     return {
-      locale: enUS,
       configs: {}
+    }
+  },
+  computed: {
+    locale () {
+      return WIDGET_LOCALES[this.$i18n.locale] || enUS
     }
   },
   created () {

@@ -22,5 +22,6 @@
                       http://www.springframework.org/schema/beans/spring-beans.xsd">
 
     <bean id="resourceLimitRequestDaoImpl" class="org.apache.cloudstack.resourcelimit.request.dao.ResourceLimitRequestDaoImpl" />
+    <bean id="resourceLimitRequestChangeDaoImpl" class="org.apache.cloudstack.resourcelimit.request.dao.ResourceLimitRequestChangeDaoImpl" />
     <bean id="resourceLimitRequestServiceImpl" class="org.apache.cloudstack.resourcelimit.request.ResourceLimitRequestServiceImpl" />
 </beans>

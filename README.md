@@ -87,8 +87,8 @@ The management image installs the `cloudstack-common` and
 
 ```console
 $ mkdir snucse/images/management/debs
-$ cp ../debs/cloudstack-{common,management}_4.23.0.100+snucse.1_all.deb snucse/images/management/debs/
-$ docker build --build-arg DEB_VERSION=4.23.0.100+snucse.1 -t management snucse/images/management
+$ cp ../debs/cloudstack-{common,management}_4.23.0.101+snucse.1_all.deb snucse/images/management/debs/
+$ docker build --build-arg DEB_VERSION=4.23.0.101+snucse.1 -t management snucse/images/management
 ```
 
 ## Releases

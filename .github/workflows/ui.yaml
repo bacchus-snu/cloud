@@ -9,12 +9,16 @@ on:
       - snucse/branding/**
       - snucse/packaging/Dockerfile
       - .github/workflows/ui.yaml
+      # the UI tests compare their copy of the quota rule's vectors with this file
+      - plugins/resource-limit-request/src/test/resources/quota-vectors.json
   pull_request:
     paths:
       - ui/**
       - snucse/branding/**
       - snucse/packaging/Dockerfile
       - .github/workflows/ui.yaml
+      # the UI tests compare their copy of the quota rule's vectors with this file
+      - plugins/resource-limit-request/src/test/resources/quota-vectors.json
 
 permissions:
   contents: read

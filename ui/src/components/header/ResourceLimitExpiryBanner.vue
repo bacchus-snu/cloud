@@ -26,14 +26,14 @@
       @close="dismissed.push(notice.id)">
       <template #message>
         <span class="expiry-notice">{{ notice.text }}</span>
+        <span v-if="notice.waiting" style="margin-left: 8px">{{ $t('message.resource.limit.request.change.pending') }}</span>
         <router-link
-          v-if="!hasPending"
-          class="expiry-renew"
+          v-else-if="changeAllowed"
+          class="expiry-change"
           style="margin-left: 8px"
-          :to="{ path: '/resourcelimitrequest', query: { renew: notice.id } }">
-          {{ $t('label.resource.limit.request.renew') }}
+          :to="{ path: '/resourcelimitrequest', query: { change: notice.id } }">
+          {{ $t('label.resource.limit.request.change') }}
         </router-link>
-        <span v-else style="margin-left: 8px">{{ $t('message.resource.limit.request.renewal.pending') }}</span>
       </template>
     </a-alert>
   </div>
@@ -51,7 +51,6 @@ export default {
   data () {
     return {
       grants: [],
-      hasPending: false,
       dismissed: [],
       poller: null
     }
@@ -60,6 +59,9 @@ export default {
     enabled () {
       const apis = this.$store.getters.apis || {}
       return requestsAllowed(this.$store.getters.features) && 'listResourceLimitRequests' in apis && 'createResourceLimitRequest' in apis
+    },
+    changeAllowed () {
+      return 'createResourceLimitRequestChange' in (this.$store.getters.apis || {})
     },
     timezone () {
       return (this.$store.getters.features || {}).resourcerequestexpirytimezone
@@ -75,6 +77,7 @@ export default {
         .filter(notice => notice.days !== null && notice.days >= 0)
         .map(({ grant, days }) => ({
           id: grant.id,
+          waiting: !!grant.pendingchange,
           text: this.$t('message.resource.limit.request.expiring', {
             values: this.describe(grant),
             date: dayInZone(grant.approvedexpiry, this.timezone),
@@ -114,19 +117,13 @@ export default {
         this.poller = null
       }
       this.grants = []
-      this.hasPending = false
     },
     fetchData () {
       if (!this.enabled) {
         return Promise.resolve()
       }
-      return Promise.all([
-        getAPI('listResourceLimitRequests', { state: 'Approved' }),
-        getAPI('listResourceLimitRequests', { state: 'Pending', page: 1, pagesize: 1 })
-      ]).then(([approved, pending]) => {
-        this.grants = approved.listresourcelimitrequestsresponse.resourcelimitrequest || []
-        const response = pending.listresourcelimitrequestsresponse
-        this.hasPending = (response.count || (response.resourcelimitrequest || []).length) > 0
+      return getAPI('listResourceLimitRequests', { state: 'Approved' }).then(json => {
+        this.grants = json.listresourcelimitrequestsresponse.resourcelimitrequest || []
       }).catch(() => {})
     },
     describe (grant) {

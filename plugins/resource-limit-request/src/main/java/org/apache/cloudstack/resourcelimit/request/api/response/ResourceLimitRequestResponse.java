@@ -119,6 +119,26 @@ public class ResourceLimitRequestResponse extends BaseResponse {
     @Param(description = "When the request was made")
     private Date created;
 
+    @SerializedName("revision")
+    @Param(description = "A number that grows with everything that happens to the request; a decision names the one it is made on", since = "4.23.0.101")
+    private Long revision;
+
+    @SerializedName("pendingchange")
+    @Param(description = "The change that the Account asks for and that waits for its decision", responseObject = ResourceLimitRequestChangeResponse.class, since = "4.23.0.101")
+    private ResourceLimitRequestChangeResponse pendingChange;
+
+    @SerializedName("lastchange")
+    @Param(description = "What happened to the request last: its kind, state, users, times and comment", responseObject = ResourceLimitRequestChangeResponse.class, since = "4.23.0.101")
+    private ResourceLimitRequestChangeResponse lastChange;
+
+    @SerializedName("effective")
+    @Param(description = "The Account's limits that are enforced now; for a request listed by its ID, and with quotaviews for one that waits for a decision", responseObject = ResourceLimitQuotaResponse.class, since = "4.23.0.101")
+    private ResourceLimitQuotaResponse effective;
+
+    @SerializedName("baseline")
+    @Param(description = "The Account's quota if this request granted nothing: the larger of the defaults and the other grants; where effective is", responseObject = ResourceLimitQuotaResponse.class, since = "4.23.0.101")
+    private ResourceLimitQuotaResponse baseline;
+
     public ResourceLimitRequestResponse() {
         setObjectName("resourcelimitrequest");
     }
@@ -289,6 +309,46 @@ public class ResourceLimitRequestResponse extends BaseResponse {
 
     public void setExpiryWarningDays(Integer expiryWarningDays) {
         this.expiryWarningDays = expiryWarningDays;
+    }
+
+    public ResourceLimitRequestChangeResponse getPendingChange() {
+        return pendingChange;
+    }
+
+    public void setPendingChange(ResourceLimitRequestChangeResponse pendingChange) {
+        this.pendingChange = pendingChange;
+    }
+
+    public ResourceLimitRequestChangeResponse getLastChange() {
+        return lastChange;
+    }
+
+    public void setLastChange(ResourceLimitRequestChangeResponse lastChange) {
+        this.lastChange = lastChange;
+    }
+
+    public ResourceLimitQuotaResponse getEffective() {
+        return effective;
+    }
+
+    public void setEffective(ResourceLimitQuotaResponse effective) {
+        this.effective = effective;
+    }
+
+    public ResourceLimitQuotaResponse getBaseline() {
+        return baseline;
+    }
+
+    public void setBaseline(ResourceLimitQuotaResponse baseline) {
+        this.baseline = baseline;
+    }
+
+    public Long getRevision() {
+        return revision;
+    }
+
+    public void setRevision(Long revision) {
+        this.revision = revision;
     }
 
     public Date getCreated() {

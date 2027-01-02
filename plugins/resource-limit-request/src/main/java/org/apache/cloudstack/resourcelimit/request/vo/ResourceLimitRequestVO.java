@@ -44,8 +44,9 @@ import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 
 /**
- * A request of an account for resource limits and, once approved, the grant made of it. The requested values stay as
- * asked; the grant is the approved values and expiry.
+ * A request of an account for resource limits and, once approved, the grant made of it. The requested values are those
+ * asked last of what took effect; the grant is the approved values and expiry. What the row held before is in its journal,
+ * {@link ResourceLimitRequestChangeVO}.
  */
 @Entity
 @Table(name = "resource_limit_request")
@@ -208,6 +209,11 @@ public class ResourceLimitRequestVO implements ControlledEntity, Identity, Inter
         return fromJson(gpus);
     }
 
+    /** @return the requested GPUs as stored, JSON of counts per GPU type tag */
+    String gpusAsStored() {
+        return gpus;
+    }
+
     public String getReason() {
         return reason;
     }
@@ -241,12 +247,51 @@ public class ResourceLimitRequestVO implements ControlledEntity, Identity, Inter
         return fromJson(approvedGpus);
     }
 
+    /** @return the approved GPUs as stored, JSON of counts per GPU type tag; null before approval */
+    String approvedGpusAsStored() {
+        return approvedGpus;
+    }
+
     public Date getApprovedExpiry() {
         return approvedExpiry;
     }
 
     // A change reaches the database only through a setter: the DAO records the setter calls on the entities it
-    // produces, so approve() and decide() go through setters.
+    // produces, so ask(), approve() and decide() go through setters.
+    public void ask(long cpu, long memoryMib, long storageGib, Map<String, Long> gpus, String reason, Date requestedExpiry) {
+        setCpu(cpu);
+        setMemoryMib(memoryMib);
+        setStorageGib(storageGib);
+        setGpus(toJson(gpus));
+        setReason(reason);
+        setRequestedExpiry(requestedExpiry);
+    }
+
+    protected void setCpu(long cpu) {
+        this.cpu = cpu;
+    }
+
+    protected void setMemoryMib(long memoryMib) {
+        this.memoryMib = memoryMib;
+    }
+
+    protected void setStorageGib(long storageGib) {
+        this.storageGib = storageGib;
+    }
+
+    /** @param gpus the requested GPUs as stored, JSON of counts per GPU type tag */
+    protected void setGpus(String gpus) {
+        this.gpus = gpus;
+    }
+
+    protected void setReason(String reason) {
+        this.reason = reason;
+    }
+
+    protected void setRequestedExpiry(Date requestedExpiry) {
+        this.requestedExpiry = requestedExpiry;
+    }
+
     public void approve(long cpu, long memoryMib, long storageGib, Map<String, Long> gpus, Date expiry) {
         setApprovedCpu(cpu);
         setApprovedMemoryMib(memoryMib);

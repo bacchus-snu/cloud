@@ -376,6 +376,7 @@
         <div v-if="latestRequest">
           {{ $t('label.resource.limit.request.latest') }}:
           <a-tag>{{ $t('label.resource.limit.request.state.' + String(latestRequest.state).toLowerCase()) }}</a-tag>
+          <a-tag v-if="latestRequest.pendingchange" color="orange">{{ $t('label.resource.limit.request.change.waiting') }}</a-tag>
           <small>{{ $toLocaleDate(latestRequest.created) }}</small>
         </div>
         <div v-else>{{ $t('message.resource.limit.request.none') }}</div>

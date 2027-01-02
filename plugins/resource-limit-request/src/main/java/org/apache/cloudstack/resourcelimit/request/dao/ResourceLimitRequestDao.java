@@ -17,6 +17,7 @@
 
 package org.apache.cloudstack.resourcelimit.request.dao;
 
+import java.util.Collection;
 import java.util.List;
 
 import org.apache.cloudstack.resourcelimit.request.vo.ResourceLimitRequestVO;
@@ -42,4 +43,11 @@ public interface ResourceLimitRequestDao extends GenericDao<ResourceLimitRequest
      */
     Pair<List<ResourceLimitRequestVO>, Integer> search(Long id, ResourceLimitRequestVO.State state, List<Long> permittedAccounts, Long domainId,
             boolean recursive, Filter filter);
+
+    /**
+     * Of the requests a caller may see, as in {@link #search}, those that wait for a decision: the pending ones, and those
+     * of the given IDs, for which an Ask waits.
+     */
+    List<ResourceLimitRequestVO> searchWaiting(Long id, ResourceLimitRequestVO.State state, List<Long> permittedAccounts, Long domainId, boolean recursive,
+            Collection<Long> askedRequestIds);
 }

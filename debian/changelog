@@ -1,3 +1,19 @@
+cloudstack (4.23.0.101+snucse.1) unstable; urgency=medium
+
+  * Change a decided quota request. The owning account asks for a change of
+    an approved, rejected, expired or revoked request, and an administrator
+    approves or rejects the ask; an administrator changes a decided request
+    directly. A waiting ask changes nothing, and asking again replaces it.
+  * Keep every event of a quota request in its journal, the table
+    resource_limit_request_change, and let a decision carry the revision of
+    the request it was made on, so that it applies to what was seen.
+  * Show what is in force, what it becomes and the difference, for the
+    request and for the account's quota, in the request form, the lists and
+    the approval dialogs.
+  * Schema step 4.23.0.101 for the journal table.
+
+ -- SNUCSE Cloud maintainers <contact@bacchus.snucse.org>  Sat, 02 Jan 2027 17:25:51 +0900
+
 cloudstack (4.23.0.100+snucse.15) unstable; urgency=medium
 
   * Decide by the name of a disk's image which compute offerings with a GPU

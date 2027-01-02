@@ -166,14 +166,14 @@ user data를 바꿔도 이미 실행 중인 운영체제에 다시 적용되지�
 
 ## 템플릿
 
-잘 모르겠으면 **Ubuntu 26.04 LTS**를 고르세요. 배포판마다 최신 버전과 이전 버전을 하나씩 제공합니다.
+잘 모르겠으면 **Ubuntu 26.04 LTS**를 고르세요. Fedora를 뺀 배포판은 최신 버전과 이전 버전을 하나씩 제공합니다.
 
 | 템플릿 | 기본 사용자 | 이런 경우에 |
 | --- | --- | --- |
 | Ubuntu 26.04 LTS | `ubuntu` | 기본 선택. 자료가 가장 많습니다 |
 | Ubuntu 24.04 LTS | `ubuntu` | 쓰려는 프로그램이 26.04를 아직 지원하지 않을 때 |
 | Debian 13, Debian 12 | `debian` | 구성이 단순하고 변화가 적은 서버가 필요할 때 |
-| Fedora 45, Fedora 44 | `fedora` | 새 커널과 새 버전의 도구를 빨리 써 보고 싶을 때. 버전마다 지원 기간이 1년 남짓입니다 |
+| Fedora 45 | `fedora` | 새 커널과 새 버전의 도구를 빨리 써 보고 싶을 때. 버전마다 지원 기간이 1년 남짓입니다 |
 | Rocky Linux 9.9, Rocky Linux 9.8 | `rocky` | 설치 안내에 RHEL이나 CentOS용이라고 적힌 프로그램을 쓸 때 |
 
 Rocky Linux는 기업용 리눅스인 Red Hat Enterprise Linux(RHEL)와 호환되는 무료 배포판이며, Red Hat의 제품은 아닙니다. 특별한 이유가 없으면 9.9를 고르세요. 9.8에서 `sudo dnf upgrade`로 전체를 업데이트하면 9.9가 됩니다.
